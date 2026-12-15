@@ -14,6 +14,7 @@ namespace AIHelper.Views
     {
         private readonly ActionItem _action;
         private readonly AppSettings _currentSettings;
+        private readonly HotkeyCaptureHelper _hotkeyCapture;
         private string _hotkeyModifiers = "";
         private string _hotkeyKey = "";
         private List<PlatformOption> _platformOptions;
@@ -59,6 +60,12 @@ namespace AIHelper.Views
             // Initialize platform ComboBox
             InitializePlatformComboBox(platforms, _action.PlatformId);
 
+            _hotkeyCapture = HotkeyCaptureHelper.Attach(
+                txtHotkey,
+                () => HotkeyService.FormatHotkey(_hotkeyModifiers, _hotkeyKey),
+                OnHotkeyCommitted);
+            this.Closed += (s, e) => _hotkeyCapture?.Dispose();
+
             ValidateHotkeyConflict();
         }
 
@@ -87,19 +94,10 @@ namespace AIHelper.Views
             cmbPlatform.SelectedItem = selected ?? _platformOptions[0];
         }
 
-        private void TxtHotkey_PreviewKeyDown(object sender, KeyEventArgs e)
+        private void OnHotkeyCommitted(string modifiers, string keyStr)
         {
-            e.Handled = true;
-            var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            
-            // Ignore pure modifier keys
-            if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
-                key == Key.LeftShift || key == Key.RightShift || key == Key.LWin || key == Key.RWin)
-                return;
-
-            _hotkeyModifiers = GetModifiersString();
-            _hotkeyKey = key.ToString();
-            txtHotkey.Text = HotkeyService.FormatHotkey(_hotkeyModifiers, _hotkeyKey);
+            _hotkeyModifiers = modifiers;
+            _hotkeyKey = keyStr;
             ValidateHotkeyConflict();
         }
 
@@ -141,15 +139,6 @@ namespace AIHelper.Views
 
             tbHotkeyConflict.Text = "";
             tbHotkeyConflict.Visibility = Visibility.Collapsed;
-        }
-
-        private string GetModifiersString()
-        {
-            var parts = new List<string>();
-            if (Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl)) parts.Add("Ctrl");
-            if (Keyboard.IsKeyDown(Key.LeftAlt) || Keyboard.IsKeyDown(Key.RightAlt)) parts.Add("Alt");
-            if (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift)) parts.Add("Shift");
-            return string.Join("+", parts);
         }
 
         private void BtnOk_Click(object sender, RoutedEventArgs e)

@@ -21,12 +21,27 @@ namespace AIHelper.Views
 
         private AppSettings _settings;
         private ActionItem _selectedAction;
+        private readonly HotkeyCaptureHelper _panelHotkeyCapture;
+        private readonly HotkeyCaptureHelper _mainWindowHotkeyCapture;
 
         public SettingsWindow(int initialTabIndex = 0)
         {
             InitializeComponent();
             LanguageManager.Instance.LanguageChanged += LanguageManager_LanguageChanged;
             this.Unloaded += (s, e) => LanguageManager.Instance.LanguageChanged -= LanguageManager_LanguageChanged;
+            _panelHotkeyCapture = HotkeyCaptureHelper.Attach(
+                txtPanelHotkey,
+                () => HotkeyService.FormatHotkey(_settings?.PanelHotkeyModifiers, _settings?.PanelHotkeyKey),
+                OnPanelHotkeyCommitted);
+            _mainWindowHotkeyCapture = HotkeyCaptureHelper.Attach(
+                txtMainWindowHotkey,
+                () => HotkeyService.FormatHotkey(_settings?.MainWindowHotkeyModifiers, _settings?.MainWindowHotkeyKey),
+                OnMainWindowHotkeyCommitted);
+            this.Closed += (s, e) =>
+            {
+                _panelHotkeyCapture?.Dispose();
+                _mainWindowHotkeyCapture?.Dispose();
+            };
             LoadSettings();
             SelectTab(initialTabIndex);
         }
@@ -989,38 +1004,18 @@ namespace AIHelper.Views
         }
 
 
-        private void TxtPanelHotkey_PreviewKeyDown(object sender, KeyEventArgs e)
+        private void OnPanelHotkeyCommitted(string modifiers, string keyStr)
         {
-            e.Handled = true;
-            var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
-                key == Key.LeftShift || key == Key.RightShift || key == Key.LWin || key == Key.RWin)
-                return;
-
-            string modifiers = GetModifiersString();
-            string keyStr = key.ToString();
-
             _settings.PanelHotkeyModifiers = modifiers;
             _settings.PanelHotkeyKey = keyStr;
-            txtPanelHotkey.Text = HotkeyService.FormatHotkey(modifiers, keyStr);
             ValidatePanelHotkeyConflict();
             ValidateMainWindowHotkeyConflict();
         }
 
-        private void TxtMainWindowHotkey_PreviewKeyDown(object sender, KeyEventArgs e)
+        private void OnMainWindowHotkeyCommitted(string modifiers, string keyStr)
         {
-            e.Handled = true;
-            var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
-                key == Key.LeftShift || key == Key.RightShift || key == Key.LWin || key == Key.RWin)
-                return;
-
-            string modifiers = GetModifiersString();
-            string keyStr = key.ToString();
-
             _settings.MainWindowHotkeyModifiers = modifiers;
             _settings.MainWindowHotkeyKey = keyStr;
-            txtMainWindowHotkey.Text = HotkeyService.FormatHotkey(modifiers, keyStr);
             ValidateMainWindowHotkeyConflict();
             ValidatePanelHotkeyConflict();
         }
@@ -1144,15 +1139,6 @@ namespace AIHelper.Views
             }
 
             return conflicts;
-        }
-
-        private string GetModifiersString()
-        {
-            var parts = new List<string>();
-            if (Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl)) parts.Add("Ctrl");
-            if (Keyboard.IsKeyDown(Key.LeftAlt) || Keyboard.IsKeyDown(Key.RightAlt)) parts.Add("Alt");
-            if (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift)) parts.Add("Shift");
-            return string.Join("+", parts);
         }
     }
 }

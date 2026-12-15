@@ -53,6 +53,8 @@ namespace AIHelper.Tests
             Run("batch image page preset merge, description and persistence", TestPagePresetSteps);
             Run("batch image data url decoding", TestBatchImageDataUrl);
             Run("window size persistence and migration", TestWindowSizePersistenceAndMigration);
+            Run("ai tab lifecycle policy, settings defaults and language keys", TestAiTabLifecycleAndSettings);
+            Run("hotkey capture live preview, commit, revert and IME disabled", TestHotkeyCaptureStateAndImeDisabled);
 
             Console.WriteLine("All tests passed.");
             return 0;
@@ -1630,6 +1632,149 @@ namespace AIHelper.Tests
             AssertTrue(migratedInvalid, "Invalid window size should trigger migration");
             AssertEquals("800", invalidSettings.WindowWidth.ToString(), "Invalid WindowWidth should reset to 800");
             AssertEquals("600", invalidSettings.WindowHeight.ToString(), "Invalid WindowHeight should reset to 600");
+        }
+
+        private static void TestAiTabLifecycleAndSettings()
+        {
+            // 1. Default settings & backward-compatible deserialization
+            var defaults = new AppSettings();
+            AssertEquals("30", defaults.InactiveTabCloseMinutes.ToString(), "Default InactiveTabCloseMinutes should be 30");
+            AssertEquals("60", defaults.AllTabsCloseMinutes.ToString(), "Default AllTabsCloseMinutes should be 60");
+
+            var legacy = Newtonsoft.Json.JsonConvert.DeserializeObject<AppSettings>("{}");
+            AssertEquals("30", legacy.InactiveTabCloseMinutes.ToString(), "Legacy config should default InactiveTabCloseMinutes to 30");
+            AssertEquals("60", legacy.AllTabsCloseMinutes.ToString(), "Legacy config should default AllTabsCloseMinutes to 60");
+
+            // 2. Default 30/60 minute policy
+            var now = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+            var inactive29 = new AiTabIdleState { PlatformId = "a", IsCurrent = false, HasRunningTask = false, LastActivityUtc = now.AddMinutes(-29) };
+            var inactive30 = new AiTabIdleState { PlatformId = "b", IsCurrent = false, HasRunningTask = false, LastActivityUtc = now.AddMinutes(-30) };
+            var inactiveBusy = new AiTabIdleState { PlatformId = "c", IsCurrent = false, HasRunningTask = true, LastActivityUtc = now.AddMinutes(-90) };
+            var current59 = new AiTabIdleState { PlatformId = "d", IsCurrent = true, HasRunningTask = false, LastActivityUtc = now.AddMinutes(-59) };
+            var current60 = new AiTabIdleState { PlatformId = "e", IsCurrent = true, HasRunningTask = false, LastActivityUtc = now.AddMinutes(-60) };
+            var currentBusy = new AiTabIdleState { PlatformId = "f", IsCurrent = true, HasRunningTask = true, LastActivityUtc = now.AddMinutes(-120) };
+
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(inactive29, now, 30, 60, true), "Inactive tab at 29m should remain open");
+            AssertTrue(AiTabLifecyclePolicy.ShouldCloseTab(inactive30, now, 30, 60, true), "Inactive tab at 30m should close");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(inactiveBusy, now, 30, 60, true), "Busy inactive tab must not close");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(current59, now, 30, 60, true), "Current tab at 59m should remain open");
+            AssertTrue(AiTabLifecyclePolicy.ShouldCloseTab(current60, now, 30, 60, true), "Current tab at 60m should close");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(currentBusy, now, 30, 60, true), "Busy current tab must not close");
+
+            // 3. Never close (-1)
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(inactive30, now, AppSettings.TabCloseNever, AppSettings.TabCloseNever, true), "Never close should keep inactive tab");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(current60, now, AppSettings.TabCloseNever, AppSettings.TabCloseNever, false), "Never close should keep current tab");
+            AssertTrue(AiTabLifecyclePolicy.ShouldCloseTab(new AiTabIdleState { PlatformId = "g", IsCurrent = false, HasRunningTask = false, LastActivityUtc = now.AddMinutes(-60) }, now, AppSettings.TabCloseNever, 60, true), "All-tabs timeout still applies to inactive tab when inactive is never");
+
+            // 4. Close immediately (0)
+            var freshInactive = new AiTabIdleState { PlatformId = "h", IsCurrent = false, HasRunningTask = false, LastActivityUtc = now };
+            var freshCurrent = new AiTabIdleState { PlatformId = "i", IsCurrent = true, HasRunningTask = false, LastActivityUtc = now };
+            AssertTrue(AiTabLifecyclePolicy.ShouldCloseTab(freshInactive, now, AppSettings.TabCloseImmediately, 60, true), "Immediate inactive close should close non-current idle tab");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(inactiveBusy, now, AppSettings.TabCloseImmediately, AppSettings.TabCloseImmediately, false), "Immediate close must still skip busy tabs");
+            AssertFalse(AiTabLifecyclePolicy.ShouldCloseTab(freshCurrent, now, 30, AppSettings.TabCloseImmediately, true), "Immediate all-tabs close should not close active tab while window is visible");
+            AssertTrue(AiTabLifecyclePolicy.ShouldCloseTab(freshCurrent, now, 30, AppSettings.TabCloseImmediately, false), "Immediate all-tabs close should close active tab when window is hidden");
+
+            // 5. Batch selection
+            var selected = AiTabLifecyclePolicy.SelectTabsToClose(
+                new[] { inactive29, inactive30, inactiveBusy, current59, current60, currentBusy },
+                now, 30, 60, true);
+            AssertEquals("b,e", string.Join(",", selected), "SelectTabsToClose should pick only idle timed-out tabs");
+
+            // 6. Localization keys in both zh and en
+            string prevLang = LanguageManager.Instance.CurrentLanguage;
+            try
+            {
+                string[] keys =
+                {
+                    "Main_Tab_CloseTip",
+                    "Main_Tab_RunningTip",
+                    "Main_Tab_ReleasedMessage",
+                    "Main_Tab_Reload",
+                    "Main_Status_TabReleased",
+                    "Settings_General_TabCloseSettings",
+                    "Settings_General_InactiveTabClose",
+                    "Settings_General_AllTabsClose",
+                    "Settings_General_TabCloseMode_Minutes",
+                    "Settings_General_TabCloseMode_Immediate",
+                    "Settings_General_TabCloseMode_Never",
+                    "Settings_General_Minutes",
+                    "Settings_General_TabCloseTip",
+                    "Settings_General_TabCloseValidateError"
+                };
+
+                foreach (string lang in new[] { "zh", "en" })
+                {
+                    LanguageManager.Instance.CurrentLanguage = lang;
+                    foreach (string key in keys)
+                    {
+                        string val = LanguageManager.Instance[key];
+                        AssertFalse(string.IsNullOrWhiteSpace(val) || val == key, $"Missing {lang} localization for {key}");
+                    }
+                }
+            }
+            finally
+            {
+                LanguageManager.Instance.CurrentLanguage = prevLang;
+            }
+        }
+
+        private static void TestHotkeyCaptureStateAndImeDisabled()
+        {
+            var state = new HotkeyCaptureState();
+
+            // 1. Live preview on Ctrl -> Ctrl+Alt -> release Alt -> release Ctrl (reverts)
+            var r1 = state.ProcessKeyDown(HotkeyCaptureState.VK_CONTROL, ctrl: true, alt: false, shift: false, isRepeat: false);
+            AssertTrue(r1.Action == HotkeyCaptureAction.Preview, "Ctrl down should trigger live preview");
+            AssertEquals("Ctrl + ...", r1.PreviewText, "Ctrl preview text");
+            AssertTrue(state.IsPreviewingModifiers, "State should be previewing");
+
+            var r2 = state.ProcessKeyDown(HotkeyCaptureState.VK_MENU, ctrl: true, alt: true, shift: false, isRepeat: false);
+            AssertTrue(r2.Action == HotkeyCaptureAction.Preview, "Ctrl+Alt down should update live preview");
+            AssertEquals("Ctrl + Alt + ...", r2.PreviewText, "Ctrl+Alt preview text");
+
+            var r3 = state.ProcessKeyUp(HotkeyCaptureState.VK_MENU, ctrl: true, alt: false, shift: false);
+            AssertTrue(r3.Action == HotkeyCaptureAction.Preview, "Releasing Alt while holding Ctrl should keep Ctrl preview");
+            AssertEquals("Ctrl + ...", r3.PreviewText, "Remaining Ctrl preview text");
+
+            var r4 = state.ProcessKeyUp(HotkeyCaptureState.VK_CONTROL, ctrl: false, alt: false, shift: false);
+            AssertTrue(r4.Action == HotkeyCaptureAction.RestoreCommitted, "Releasing last modifier without main key should restore committed");
+            AssertFalse(state.IsPreviewingModifiers, "Preview should end on restore");
+
+            // 2. Commit Ctrl+Alt+Q and keep committed when keys are released
+            var c1 = state.ProcessKeyDown(HotkeyCaptureState.VK_LCONTROL, ctrl: true, alt: false, shift: false, isRepeat: false);
+            AssertEquals("Ctrl + ...", c1.PreviewText, "LCtrl preview");
+            var c2 = state.ProcessKeyDown(HotkeyCaptureState.VK_LMENU, ctrl: true, alt: true, shift: false, isRepeat: false);
+            AssertEquals("Ctrl + Alt + ...", c2.PreviewText, "Ctrl+Alt preview");
+            var c3 = state.ProcessKeyDown(0x51 /* Q */, ctrl: true, alt: true, shift: false, isRepeat: false);
+            AssertTrue(c3.Action == HotkeyCaptureAction.Commit, "Q down should commit hotkey");
+            AssertEquals("Ctrl+Alt", c3.Modifiers, "Committed modifiers");
+            AssertEquals("Q", c3.Key, "Committed key");
+            AssertFalse(state.IsPreviewingModifiers, "Preview ends after commit");
+
+            // Key repeat right after commit should be ignored
+            var rep = state.ProcessKeyDown(0x51, ctrl: true, alt: true, shift: false, isRepeat: true);
+            AssertTrue(rep.Action == HotkeyCaptureAction.None, "Key repeat after commit should be ignored");
+
+            var modRep = state.ProcessKeyDown(HotkeyCaptureState.VK_CONTROL, ctrl: true, alt: true, shift: false, isRepeat: true);
+            AssertTrue(modRep.Action == HotkeyCaptureAction.None, "Modifier repeat after commit should not wipe committed hotkey");
+
+            // Releasing modifiers after commit should NOT restore old hotkey
+            var u1 = state.ProcessKeyUp(HotkeyCaptureState.VK_LMENU, ctrl: true, alt: false, shift: false);
+            var u2 = state.ProcessKeyUp(HotkeyCaptureState.VK_LCONTROL, ctrl: false, alt: false, shift: false);
+            AssertTrue(u1.Action == HotkeyCaptureAction.None && u2.Action == HotkeyCaptureAction.None, "Releasing modifiers after commit should be NoOp");
+
+            // 3. Ignored keys (VK_PROCESSKEY, Win keys)
+            var p1 = state.ProcessKeyDown(HotkeyCaptureState.VK_PROCESSKEY, ctrl: false, alt: false, shift: false, isRepeat: false);
+            var p2 = state.ProcessKeyDown(HotkeyCaptureState.VK_LWIN, ctrl: false, alt: false, shift: false, isRepeat: false);
+            AssertTrue(p1.Action == HotkeyCaptureAction.None && p2.Action == HotkeyCaptureAction.None, "IME process key and Win key must be ignored");
+
+            // 4. Verify HotkeyCaptureHelper disables IME on attached TextBox
+            var tb = new System.Windows.Controls.TextBox { IsReadOnly = true };
+            using (HotkeyCaptureHelper.Attach(tb, () => "None", (m, k) => { }))
+            {
+                AssertFalse(System.Windows.Input.InputMethod.GetIsInputMethodEnabled(tb), "IME must be disabled on hotkey TextBox");
+                AssertTrue(System.Windows.Input.InputMethod.GetPreferredImeState(tb) == System.Windows.Input.InputMethodState.Off, "PreferredImeState must be Off");
+            }
         }
 
         private static void AssertTrue(bool condition, string message)

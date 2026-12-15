@@ -50,7 +50,44 @@ namespace AIHelper.Services
 
         private IntPtr _hWnd;
         private int _currentId = 9000;
+        private int _suspendCount = 0;
         private readonly Dictionary<int, (uint modifiers, uint key)> _registeredHotkeys = new Dictionary<int, (uint, uint)>();
+
+        /// <summary>
+        /// Temporarily unregisters all active global hotkeys (e.g. while recording a new hotkey)
+        /// without forgetting them, so they won't hijack keystrokes during capture.
+        /// </summary>
+        public void Suspend()
+        {
+            _suspendCount++;
+            if (_suspendCount == 1 && _hWnd != IntPtr.Zero)
+            {
+                foreach (var id in _registeredHotkeys.Keys)
+                {
+                    UnregisterHotKey(_hWnd, id);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Re-registers hotkeys previously paused by <see cref="Suspend"/>.
+        /// </summary>
+        public void Resume()
+        {
+            if (_suspendCount <= 0) return;
+            _suspendCount--;
+            if (_suspendCount == 0 && _hWnd != IntPtr.Zero)
+            {
+                foreach (var kvp in _registeredHotkeys)
+                {
+                    if (!RegisterHotKey(_hWnd, kvp.Key, kvp.Value.modifiers, kvp.Value.key))
+                    {
+                        int errorCode = Marshal.GetLastWin32Error();
+                        Logger.LogWarning($"Failed to re-register hotkey id={kvp.Key} on resume (Win32 Error: {errorCode})");
+                    }
+                }
+            }
+        }
 
         /// <summary>
         /// Event fired when a registered hotkey is pressed
@@ -83,6 +120,12 @@ namespace AIHelper.Services
             }
 
             int id = ++_currentId;
+            if (_suspendCount > 0)
+            {
+                _registeredHotkeys[id] = (mod, key);
+                return id;
+            }
+
             bool success = RegisterHotKey(_hWnd, id, mod, key);
 
             if (success)

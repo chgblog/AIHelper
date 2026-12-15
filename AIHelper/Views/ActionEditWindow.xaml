@@ -45,7 +45,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="txtHotkey" Grid.Column="0" Background="#1a1a2e" Foreground="#e0e0e0" BorderBrush="#3a3a5e" Padding="5,3" 
-                         PreviewKeyDown="TxtHotkey_PreviewKeyDown" IsReadOnly="True" Margin="0,0,8,0"/>
+                         IsReadOnly="True" InputMethod.IsInputMethodEnabled="False" InputMethod.PreferredImeState="Off" Margin="0,0,8,0"/>
                 <Button Grid.Column="1" Content="{Binding [ActionEdit_ClearHotkey], Source={x:Static services:LanguageManager.Instance}}" Click="BtnClearHotkey_Click" 
                         Width="60" Padding="5,3" Background="#3a3a5e" Foreground="#e0e0e0" BorderThickness="0"/>
             </Grid>
