@@ -180,6 +180,24 @@ namespace AIHelper.Models
         /// </summary>
         public string BatchImageLastCsvDirectory { get; set; } = "";
 
+        /// <summary>
+        /// AI 标签关闭时长常量：-1 = 不关闭，0 = 立即关闭
+        /// </summary>
+        public const int TabCloseNever = -1;
+        public const int TabCloseImmediately = 0;
+        public const int DefaultInactiveTabCloseMinutes = 30;
+        public const int DefaultAllTabsCloseMinutes = 60;
+
+        /// <summary>
+        /// 非当前 AI 标签自动关闭并释放时长（分钟，默认 30；-1 表示不关闭，0 表示立即关闭）
+        /// </summary>
+        public int InactiveTabCloseMinutes { get; set; } = DefaultInactiveTabCloseMinutes;
+
+        /// <summary>
+        /// 所有 AI 标签自动关闭并释放时长（分钟，默认 60；-1 表示不关闭，0 表示立即关闭）
+        /// </summary>
+        public int AllTabsCloseMinutes { get; set; } = DefaultAllTabsCloseMinutes;
+
 
         /// <summary>
         /// Gets the active platform

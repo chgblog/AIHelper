@@ -859,6 +859,32 @@ namespace AIHelper.Services
             return rawJson;
         }
 
+        /// <summary>
+        /// 轻量检测页面是否正在生成/输出回复（检测停止生成按钮）。用于空闲标签自动关闭前避免打断正在进行的问答。
+        /// </summary>
+        public async Task<bool> IsGeneratingAsync(WebView2 webView, string inputSelector = null)
+        {
+            if (webView == null || webView.CoreWebView2 == null) return false;
+
+            string injectorScript = LoadInjectorScript();
+            if (string.IsNullOrEmpty(injectorScript)) return false;
+
+            try
+            {
+                string jsonInputSelector = string.IsNullOrEmpty(inputSelector) ? "null" : JsonConvert.SerializeObject(inputSelector);
+                string rawJson = await EvalAsync(webView,
+                    $"{injectorScript}\n return window.AiHelperInjector.isGenerating({jsonInputSelector});");
+                if (string.IsNullOrEmpty(rawJson)) return false;
+
+                var obj = JObject.Parse(rawJson);
+                return obj["generating"]?.Value<bool>() == true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private string LoadInjectorScript()
         {
             string injectorScript = string.Empty;

@@ -91,15 +91,12 @@ namespace AIHelper.Views
         private int _panelHotkeyId = -1;
         private int _mainWindowHotkeyId = -1;
         private readonly Dictionary<int, ActionItem> _hotkeyActionMap = new Dictionary<int, ActionItem>();
-        private TaskCompletionSource<bool> _webViewInitTcs = new TaskCompletionSource<bool>();
         private SelectionToolbarWindow _selectionToolbar;
         private SettingsWindow _currentSettingsWindow;
-        private WebView2 webView;
         private WebView2 browserWebView;
         private bool _isBrowserMode = false;
         private System.Threading.CancellationTokenSource _simulateBrowsingCts;
         private readonly Random _random = new Random();
-        private bool _currentWebViewUsesProxy;
         private bool _currentBrowserWebViewUsesProxy;
         private string _currentBrowserProxyServer;
         private UpdateCheckService.UpdateInfo _availableUpdate;
@@ -116,6 +113,8 @@ namespace AIHelper.Views
             this.SourceInitialized += MainWindow_SourceInitialized;
             this.StateChanged += MainWindow_StateChanged;
             this.SizeChanged += MainWindow_SizeChanged;
+            this.Activated += (s, e) => TouchActiveTab();
+            this.PreviewMouseDown += (s, e) => TouchActiveTab();
         }
 
         private void LoadAndApplyWindowSize()
@@ -197,7 +196,11 @@ namespace AIHelper.Views
                 }
                 _isWindowSizeLoaded = true;
 
-                // Start initializing WebView2 immediately in background
+                LoadPlatforms();
+                LoadQuickActions();
+                StartTabIdleTimer();
+
+                // Start initializing active AI tab WebView2 immediately in background
                 var initTask = InitializeWebViewAsync();
 
                 if (_settings.IsFirstRun)
@@ -217,9 +220,6 @@ namespace AIHelper.Views
                         FileContextMenuService.SetContextMenuEnabled(true, _settings.Actions);
                     }
                 }
-
-                LoadPlatforms();
-                LoadQuickActions();
 
                 await initTask;
             }
@@ -508,47 +508,17 @@ namespace AIHelper.Views
             return useProxy ? basePath + "_Proxy" : basePath + "_Direct";
         }
 
-        /// <summary>
-        /// Creates a new WebView2 control and adds it to the container
-        /// </summary>
-        private WebView2 CreateWebView()
+        private async Task InitializeWebViewAsync()
         {
-            var wv = new WebView2();
-            wv.NavigationCompleted += WebView_NavigationCompleted;
-            webViewContainer.Children.Add(wv);
-            return wv;
-        }
-
-        /// <summary>
-        /// Destroys the current WebView2 control
-        /// </summary>
-        private void DestroyWebView()
-        {
-            if (webView != null)
+            var activePlatform = _settings?.GetActivePlatform();
+            if (activePlatform != null)
             {
-                webView.NavigationCompleted -= WebView_NavigationCompleted;
-                webViewContainer.Children.Remove(webView);
-                var wv = webView;
-                webView = null;
-                try
-                {
-                    // Stop any pending navigation before dispose
-                    if (wv.CoreWebView2 != null)
-                    {
-                        wv.CoreWebView2.Stop();
-                    }
-                }
-                catch { }
-                try
-                {
-                    wv.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Logger.LogError("Error disposing WebView2", ex);
-                }
+                await ActivatePlatformTabAsync(activePlatform, persistSelection: false);
             }
-            DestroyBrowserWebView();
+            else
+            {
+                UpdateStatus(LanguageManager.Instance["Main_Status_Ready"]);
+            }
         }
 
         /// <summary>
@@ -585,201 +555,24 @@ namespace AIHelper.Views
             }
         }
 
-        private async Task<bool> EnsureWebViewReadyAsync()
-        {
-            if (webView?.CoreWebView2 != null) return true;
 
-            try
-            {
-                UpdateStatus(LanguageManager.Instance["Main_Status_WaitingBrowser"]);
-                await _webViewInitTcs.Task;
-                return webView?.CoreWebView2 != null;
-            }
-            catch (Exception ex)
-            {
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_BrowserInitFailed", ex.Message));
-                return false;
-            }
-        }
-
-        private async Task InitializeWebViewAsync()
-        {
-            try
-            {
-                var activePlatform = _settings?.GetActivePlatform();
-                bool useProxy = ShouldUseProxy(activePlatform);
-                _currentWebViewUsesProxy = useProxy;
-
-                CoreWebView2Environment env = null;
-                CoreWebView2EnvironmentOptions options = null;
-                if (useProxy)
-                {
-                    options = new CoreWebView2EnvironmentOptions
-                    {
-                        AdditionalBrowserArguments = $"--proxy-server=\"{_settings.ProxyServer.Trim()}\""
-                    };
-                }
-
-                // Create WebView2 control dynamically
-                webView = CreateWebView();
-
-                try
-                {
-                    string userDataFolder = GetUserDataFolder(useProxy);
-                    env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"CreateAsync custom folder failed, fallback to default: {ex.Message}");
-                }
-
-                if (env == null)
-                {
-                    try
-                    {
-                        env = await CoreWebView2Environment.CreateAsync(null, null, options);
-                    }
-                    catch { }
-                }
-
-                if (env != null)
-                {
-                    await webView.EnsureCoreWebView2Async(env);
-                }
-                else
-                {
-                    await webView.EnsureCoreWebView2Async(null);
-                }
-
-                _webViewInitTcs.TrySetResult(true);
-
-                // Navigate to active platform
-                if (activePlatform != null && !string.IsNullOrEmpty(activePlatform.Url))
-                {
-                    webView.CoreWebView2.Navigate(activePlatform.Url);
-                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_NavigatedTo", activePlatform.Name));
-                }
-                else
-                {
-                    UpdateStatus(LanguageManager.Instance["Main_Status_Ready"]);
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError("WebView2 initialization failed", ex);
-                System.Diagnostics.Debug.WriteLine($"WebView2 initialization failed: {ex.Message}");
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_WebView2InitFailed", ex.Message));
-                _webViewInitTcs.TrySetException(ex);
-            }
-        }
-
-        /// <summary>
-        /// Reinitializes WebView2 with new proxy settings and navigates to the specified URL
-        /// </summary>
-        private async Task ReinitializeWebViewAsync(AiPlatform targetPlatform)
-        {
-            try
-            {
-                UpdateStatus(LanguageManager.Instance["Main_Status_WaitingBrowser"]);
-
-                // Destroy old WebView2
-                DestroyWebView();
-
-                // Wait for the browser process to release resources
-                await Task.Delay(500);
-
-                // Reset the init task
-                _webViewInitTcs = new TaskCompletionSource<bool>();
-
-                bool useProxy = ShouldUseProxy(targetPlatform);
-                _currentWebViewUsesProxy = useProxy;
-
-                CoreWebView2EnvironmentOptions options = null;
-                if (useProxy)
-                {
-                    options = new CoreWebView2EnvironmentOptions
-                    {
-                        AdditionalBrowserArguments = $"--proxy-server=\"{_settings.ProxyServer.Trim()}\""
-                    };
-                }
-
-                // Create new WebView2 control
-                webView = CreateWebView();
-
-                // Retry environment creation with delay to handle transient COM errors
-                CoreWebView2Environment env = null;
-                string userDataFolder = GetUserDataFolder(useProxy);
-                const int maxRetries = 3;
-                for (int attempt = 1; attempt <= maxRetries; attempt++)
-                {
-                    try
-                    {
-                        env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-                        break;
-                    }
-                    catch (System.Runtime.InteropServices.COMException ex) when (attempt < maxRetries)
-                    {
-                        Logger.LogError($"WebView2 CreateAsync attempt {attempt} failed, retrying...", ex);
-                        await Task.Delay(1000 * attempt);
-                    }
-                    catch (Exception ex) when (attempt < maxRetries)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"CreateAsync attempt {attempt} failed: {ex.Message}");
-                        await Task.Delay(1000 * attempt);
-                    }
-                }
-
-                // Fallback to default userDataFolder if custom folder failed
-                if (env == null)
-                {
-                    try
-                    {
-                        env = await CoreWebView2Environment.CreateAsync(null, null, options);
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.LogError("WebView2 CreateAsync fallback also failed", ex);
-                    }
-                }
-
-                if (env != null)
-                {
-                    await webView.EnsureCoreWebView2Async(env);
-                }
-                else
-                {
-                    await webView.EnsureCoreWebView2Async(null);
-                }
-
-                _webViewInitTcs.TrySetResult(true);
-
-                // Navigate to target platform and wait for it — callers inject right after
-                if (targetPlatform != null && !string.IsNullOrEmpty(targetPlatform.Url))
-                {
-                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_NavigatingTo", targetPlatform.Name));
-                    await NavigateAndWaitAsync(targetPlatform.Url);
-                }
-                else
-                {
-                    UpdateStatus(LanguageManager.Instance["Main_Status_Ready"]);
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError("WebView2 reinitialization failed", ex);
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_WebView2InitFailed", ex.Message));
-                _webViewInitTcs.TrySetException(ex);
-            }
-        }
 
         private void LoadPlatforms()
         {
+            cmbPlatforms.SelectionChanged -= CmbPlatforms_SelectionChanged;
             cmbPlatforms.ItemsSource = _settings.Platforms;
             var active = _settings.GetActivePlatform();
             if (active != null)
             {
                 cmbPlatforms.SelectedItem = active;
+                if (string.IsNullOrEmpty(_activeTabPlatformId) ||
+                    _settings.Platforms?.Any(p => p.Id == _activeTabPlatformId) != true)
+                {
+                    _activeTabPlatformId = active.Id;
+                }
             }
+            cmbPlatforms.SelectionChanged += CmbPlatforms_SelectionChanged;
+            RefreshAiTabBar();
         }
 
         private void HotkeyService_HotkeyPressed(int id)
@@ -820,6 +613,7 @@ namespace AIHelper.Views
                     popupMoreActions.IsOpen = false;
                 }
                 this.Hide();
+                OnMainWindowHidden();
             }
             else
             {
@@ -879,6 +673,17 @@ namespace AIHelper.Views
             this.Topmost = true;
             this.Topmost = false;
             this.Focus();
+            TouchActiveTab();
+
+            if (!_isBrowserMode && GetActiveAiTabSession() == null)
+            {
+                var active = _settings?.Platforms?.FirstOrDefault(p => p.Id == _activeTabPlatformId)
+                          ?? _settings?.GetActivePlatform();
+                if (active != null)
+                {
+                    _ = ActivatePlatformTabAsync(active, persistSelection: false);
+                }
+            }
         }
 
         private void ToggleActionPanel()
@@ -954,6 +759,7 @@ namespace AIHelper.Views
 
         private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            TouchActiveTab();
             if (e.Key == Key.Escape)
             {
                 if (actionPanel != null && actionPanel.Visibility == Visibility.Visible)
@@ -1088,50 +894,47 @@ namespace AIHelper.Views
 
             ShowAndActivate();
 
-            if (!await EnsureWebViewReadyAsync()) return;
-
-            var platform = _settings?.GetActivePlatform();
+            var platform = _settings?.Platforms?.FirstOrDefault(p => p.Id == _activeTabPlatformId)
+                        ?? _settings?.GetActivePlatform();
             if (platform == null)
             {
                 UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", "No platform"));
                 return;
             }
 
-            // 只注入提示词，去除 {content}
-            string prompt = (action.Prompt ?? "").Replace("{content}", "");
+            var (ready, session) = await EnsurePlatformSessionReadyAsync(platform);
+            if (!ready.Success || session?.WebView == null) return;
 
-            UpdateStatus(LanguageManager.Instance["Main_Status_WaitingPage"]);
-            var ready = await _pageInjector.WaitPageReadyAsync(webView, platform.InputSelector);
-            if (!ready.Success)
+            var targetWebView = session.WebView;
+            using (BeginTabTask(session))
             {
-                Logger.LogError($"Page not ready before quick injection ({platform.Name}): {ready.Reason}");
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", ready.Message));
-                return;
-            }
+                // 只注入提示词，去除 {content}
+                string prompt = (action.Prompt ?? "").Replace("{content}", "");
 
-            bool shouldStartNewChat = chkNewChat?.IsChecked ?? _settings?.QuickActionStartNewChat ?? true;
-            if (shouldStartNewChat)
-            {
-                if (!await StartNewChatAndWaitAsync(platform)) return;
-            }
+                bool shouldStartNewChat = chkNewChat?.IsChecked ?? _settings?.QuickActionStartNewChat ?? true;
+                if (shouldStartNewChat)
+                {
+                    if (!await StartNewChatAndWaitAsync(targetWebView, platform)) return;
+                }
 
-            UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Executing", action.Name));
+                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Executing", action.Name));
 
-            // 不自动提交，只注入提示词
-            var result = await _pageInjector.InjectAndSubmitAsync(webView, prompt, platform.InputSelector, platform.SubmitSelector, autoSubmit: false);
-            if (!result.Success)
-            {
-                Logger.LogError($"Quick injection failed ({platform.Name}): {result.Reason}");
-            }
-            else
-            {
-                webView?.Focus();
-                Keyboard.Focus(webView);
-            }
+                // 不自动提交，只注入提示词
+                var result = await _pageInjector.InjectAndSubmitAsync(targetWebView, prompt, platform.InputSelector, platform.SubmitSelector, autoSubmit: false);
+                if (!result.Success)
+                {
+                    Logger.LogError($"Quick injection failed ({platform.Name}): {result.Reason}");
+                }
+                else if (string.Equals(_activeTabPlatformId, platform.Id, StringComparison.Ordinal))
+                {
+                    targetWebView?.Focus();
+                    Keyboard.Focus(targetWebView);
+                }
 
-            UpdateStatus(result.Success
-                ? LanguageManager.Instance.GetString("Main_Status_Success", result.Message)
-                : LanguageManager.Instance.GetString("Main_Status_Failed", result.Message));
+                UpdateStatus(result.Success
+                    ? LanguageManager.Instance.GetString("Main_Status_Success", result.Message)
+                    : LanguageManager.Instance.GetString("Main_Status_Failed", result.Message));
+            }
         }
 
         /// <summary>
@@ -1154,8 +957,9 @@ namespace AIHelper.Views
         /// SendInput targets the foreground window, so the app window must be in front,
         /// the WebView2 must own Win32 focus, and the DOM element must be focused.
         /// </summary>
-        private async Task<bool> FocusInputForPasteAsync(AiPlatform platform)
+        private async Task<bool> FocusInputForPasteAsync(WebView2 targetWebView, AiPlatform platform)
         {
+            if (targetWebView == null) return false;
             ShowAndActivate();
 
             var helper = new System.Windows.Interop.WindowInteropHelper(this);
@@ -1164,12 +968,12 @@ namespace AIHelper.Views
                 SetForegroundWindow(helper.Handle);
             }
 
-            webView?.Focus();
-            Keyboard.Focus(webView);
+            targetWebView.Focus();
+            Keyboard.Focus(targetWebView);
             // Give WebView2 a moment to hand Win32 focus to the browser child window
             await Task.Delay(200);
 
-            bool focused = await _pageInjector.FocusInputAsync(webView, platform?.InputSelector);
+            bool focused = await _pageInjector.FocusInputAsync(targetWebView, platform?.InputSelector);
             if (focused)
             {
                 await Task.Delay(100);
@@ -1178,10 +982,9 @@ namespace AIHelper.Views
         }
 
         /// <summary>
-        /// Makes the WebView2 show the given platform (switching sites, or rebuilding the
-        /// WebView2 for a proxy change) and waits until its input is usable.
+        /// 切换到目标 AI 平台的独立标签并等待其输入框就绪（不关闭也不重载其他 AI 标签）
         /// </summary>
-        private async Task<InjectionResult> EnsurePlatformReadyAsync(AiPlatform platform)
+        private async Task<(InjectionResult Result, AiTabSession Session)> EnsurePlatformSessionReadyAsync(AiPlatform platform)
         {
             if (_isBrowserMode)
             {
@@ -1191,184 +994,170 @@ namespace AIHelper.Views
             if (platform == null)
             {
                 UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", "No platform"));
-                return new InjectionResult { Success = false, Reason = "NO_PLATFORM", Message = "No platform" };
+                return (new InjectionResult { Success = false, Reason = "NO_PLATFORM", Message = "No platform" }, null);
             }
 
-            bool needProxy = ShouldUseProxy(platform);
-            if (needProxy != _currentWebViewUsesProxy)
+            var session = await ActivatePlatformTabAsync(platform, persistSelection: false, waitForNavigation: true);
+            if (session == null || !session.IsInitialized)
             {
-                // Proxy setting differs, need to reinitialize WebView2 (this also navigates and waits)
-                await ReinitializeWebViewAsync(platform);
+                return (new InjectionResult { Success = false, Reason = "WEBVIEW_NOT_READY", Message = LanguageManager.Instance["Inject_WebviewNotReady"] }, null);
             }
-            else if (await EnsureWebViewReadyAsync())
+
+            using (BeginTabTask(session))
             {
-                // Only navigate when the WebView is on a different site — an already
-                // loaded page of the same platform is injected into directly
-                if (!string.IsNullOrEmpty(platform.Url) && !IsSameSite(webView.CoreWebView2.Source, platform.Url))
+                // The document navigation being complete does not mean the SPA is usable yet —
+                // wait until the input element actually exists and stopped being re-created.
+                UpdateStatus(LanguageManager.Instance["Main_Status_WaitingPage"]);
+                var ready = await _pageInjector.WaitPageReadyAsync(session.WebView, platform.InputSelector);
+                if (!ready.Success)
                 {
-                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_NavigatingTo", platform.Name));
-                    await NavigateAndWaitAsync(platform.Url);
+                    Logger.LogError($"Page not ready before injection ({platform.Name}): {ready.Reason}");
+                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", ready.Message));
                 }
+                return (ready, session);
             }
-            else
-            {
-                return new InjectionResult { Success = false, Reason = "WEBVIEW_NOT_READY", Message = LanguageManager.Instance["Inject_WebviewNotReady"] };
-            }
-
-            if (!await EnsureWebViewReadyAsync())
-            {
-                return new InjectionResult { Success = false, Reason = "WEBVIEW_NOT_READY", Message = LanguageManager.Instance["Inject_WebviewNotReady"] };
-            }
-
-            // Update platform dropdown to reflect current platform
-            var currentSelected = cmbPlatforms.SelectedItem as AiPlatform;
-            if (currentSelected?.Id != platform.Id)
-            {
-                cmbPlatforms.SelectionChanged -= CmbPlatforms_SelectionChanged;
-                cmbPlatforms.SelectedItem = _settings?.Platforms?.FirstOrDefault(p => p.Id == platform.Id) ?? platform;
-                cmbPlatforms.SelectionChanged += CmbPlatforms_SelectionChanged;
-            }
-
-            // The document navigation being complete does not mean the SPA is usable yet —
-            // wait until the input element actually exists and stopped being re-created.
-            UpdateStatus(LanguageManager.Instance["Main_Status_WaitingPage"]);
-            var ready = await _pageInjector.WaitPageReadyAsync(webView, platform.InputSelector);
-            if (!ready.Success)
-            {
-                Logger.LogError($"Page not ready before injection ({platform.Name}): {ready.Reason}");
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", ready.Message));
-            }
-            return ready;
         }
 
         /// <summary>
-        /// Ensures the WebView2 is on the correct platform and executes the prompt.
-        /// Handles platform switching including proxy reinitializtion if needed.
+        /// Makes the target platform's tab active and waits until its input is usable.
+        /// </summary>
+        private async Task<InjectionResult> EnsurePlatformReadyAsync(AiPlatform platform)
+        {
+            var (result, _) = await EnsurePlatformSessionReadyAsync(platform);
+            return result;
+        }
+
+        /// <summary>
+        /// 在目标平台的独立标签中执行问答：后续即使立即切换到其他 AI，也不会中断或覆盖彼此结果。
         /// </summary>
         private async Task EnsurePlatformAndExecuteAsync(AiPlatform platform, string prompt, string actionName = null, ClipboardSnapshot clipboard = null)
         {
-            var ready = await EnsurePlatformReadyAsync(platform);
-            if (!ready.Success) return;
+            var (ready, session) = await EnsurePlatformSessionReadyAsync(platform);
+            if (!ready.Success || session?.WebView == null) return;
 
-            // Starting a new chat can reload the whole page, which would wipe the prompt,
-            // so it happens as its own step with its own wait.
-            if (!await StartNewChatAndWaitAsync(platform)) return;
-
-            bool autoSubmit = _settings?.AutoSubmit ?? true;
-            bool shouldPasteClipboard = HotkeyActionPlanner.IsAttachmentClipboard(clipboard);
-
-            if (shouldPasteClipboard)
+            var targetWebView = session.WebView;
+            using (BeginTabTask(session))
             {
-                // 附件（图片/文件）流程与纯文本不同：先把焦点放进输入框并模拟 Ctrl+V，
-                // 等附件真正进入输入框后再注入提示词，最后等上传完成才发送。
-                UpdateStatus(LanguageManager.Instance["Main_Status_Pasting"]);
+                // Starting a new chat can reload the whole page, which would wipe the prompt,
+                // so it happens as its own step with its own wait.
+                if (!await StartNewChatAndWaitAsync(targetWebView, platform)) return;
 
-                if (!await FocusInputForPasteAsync(platform))
+                bool autoSubmit = _settings?.AutoSubmit ?? true;
+                bool shouldPasteClipboard = HotkeyActionPlanner.IsAttachmentClipboard(clipboard);
+
+                if (shouldPasteClipboard)
                 {
-                    Logger.LogError($"Could not focus the input before paste ({platform.Name})");
-                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", LanguageManager.Instance["Inject_InputNotFound"]));
-                    return;
-                }
+                    // 附件（图片/文件）流程与纯文本不同：先把焦点放进输入框并模拟 Ctrl+V，
+                    // 等附件真正进入输入框后再注入提示词，最后等上传完成才发送。
+                    UpdateStatus(LanguageManager.Instance["Main_Status_Pasting"]);
 
-                var watch = await _pageInjector.BeginPasteWatchAsync(webView, platform.InputSelector);
-                bool pasteSucceeded = false;
-
-                if (watch != null && watch.started && !string.IsNullOrEmpty(watch.token))
-                {
-                    if (!KeyboardInputService.SendCtrlV())
+                    if (!await FocusInputForPasteAsync(targetWebView, platform))
                     {
-                        Logger.LogError($"Ctrl+V could not be injected ({platform.Name})");
+                        Logger.LogError($"Could not focus the input before paste ({platform.Name})");
+                        UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", LanguageManager.Instance["Inject_InputNotFound"]));
+                        return;
                     }
 
-                    var pasteResult = await _pageInjector.WaitForPasteAsync(webView, watch.token, 5000);
-                    pasteSucceeded = pasteResult.Success;
-                    if (pasteSucceeded)
+                    var watch = await _pageInjector.BeginPasteWatchAsync(targetWebView, platform.InputSelector);
+                    bool pasteSucceeded = false;
+
+                    if (watch != null && watch.started && !string.IsNullOrEmpty(watch.token))
                     {
-                        UpdateStatus(LanguageManager.Instance["Main_Status_PasteSuccess"]);
+                        if (!KeyboardInputService.SendCtrlV())
+                        {
+                            Logger.LogError($"Ctrl+V could not be injected ({platform.Name})");
+                        }
+
+                        var pasteResult = await _pageInjector.WaitForPasteAsync(targetWebView, watch.token, 5000);
+                        pasteSucceeded = pasteResult.Success;
+                        if (pasteSucceeded)
+                        {
+                            UpdateStatus(LanguageManager.Instance["Main_Status_PasteSuccess"]);
+                        }
+                        else
+                        {
+                            Logger.LogError($"Clipboard paste was not detected ({platform.Name}): {pasteResult.Reason}");
+                        }
                     }
                     else
                     {
-                        Logger.LogError($"Clipboard paste was not detected ({platform.Name}): {pasteResult.Reason}");
+                        Logger.LogError($"Paste watch could not start ({platform.Name}): {watch?.reason ?? "NO_RESULT"}");
                     }
-                }
-                else
-                {
-                    Logger.LogError($"Paste watch could not start ({platform.Name}): {watch?.reason ?? "NO_RESULT"}");
-                }
 
-                if (!HotkeyActionPlanner.ShouldProceedAfterPaste(clipboard, pasteSucceeded))
-                {
-                    Logger.LogError($"Clipboard paste did not reach the input ({platform.Name})");
-                    UpdateStatus(LanguageManager.Instance["Inject_Failed"]);
+                    if (!HotkeyActionPlanner.ShouldProceedAfterPaste(clipboard, pasteSucceeded))
+                    {
+                        Logger.LogError($"Clipboard paste did not reach the input ({platform.Name})");
+                        UpdateStatus(LanguageManager.Instance["Inject_Failed"]);
+                        return;
+                    }
+
+                    // 附件已在输入框中，再补上提示词（不提交）
+                    if (!string.IsNullOrWhiteSpace(prompt))
+                    {
+                        var injected = await _pageInjector.InjectAndSubmitAsync(targetWebView, prompt, platform?.InputSelector, platform?.SubmitSelector, autoSubmit: false);
+                        if (!injected.Success)
+                        {
+                            Logger.LogError($"Clipboard prompt injection failed ({platform.Name}): {injected.Reason}");
+                            UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", injected.Message));
+                            return;
+                        }
+                    }
+
+                    // 缓冲等待页面反应，让附件上传状态充分初始化
+                    await Task.Delay(300);
+
+                    UpdateStatus(LanguageManager.Instance["Main_Status_WaitingUpload"]);
+                    var uploadReady = await _pageInjector.WaitForSubmitReadyAsync(targetWebView, platform.InputSelector, platform.SubmitSelector, 300000);
+                    if (!uploadReady.Success)
+                    {
+                        if (uploadReady.Reason == "TIMEOUT")
+                        {
+                            Logger.LogWarning($"Upload wait timed out ({platform.Name}); clipboard may be unsupported.");
+                            UpdateStatus(LanguageManager.Instance[HotkeyActionPlanner.GetUploadTimeoutStatusKey(clipboard)]);
+                        }
+                        else
+                        {
+                            Logger.LogError($"Upload wait failed ({platform.Name}): {uploadReady.Reason}");
+                            UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", uploadReady.Message));
+                        }
+                        return;
+                    }
+
+                    if (autoSubmit)
+                    {
+                        UpdateStatus(LanguageManager.Instance["Main_Status_Submitting"]);
+                        var submitResult = await _pageInjector.SubmitAsync(targetWebView, platform.InputSelector, platform.SubmitSelector);
+                        if (!submitResult.Success)
+                        {
+                            Logger.LogError($"Submit after upload failed ({platform.Name}): {submitResult.Reason}");
+                            UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", submitResult.Message));
+                            return;
+                        }
+                    }
+
+                    UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Success", autoSubmit ? LanguageManager.Instance["Inject_SendSuccess"] : LanguageManager.Instance["Inject_InjectSuccess"]));
                     return;
                 }
 
-                // 附件已在输入框中，再补上提示词（不提交）
-                if (!string.IsNullOrWhiteSpace(prompt))
+                string statusMsg = !string.IsNullOrEmpty(actionName)
+                    ? LanguageManager.Instance.GetString("Main_Status_Executing", actionName)
+                    : (autoSubmit ? LanguageManager.Instance["Main_Status_Submitting"] : LanguageManager.Instance["Main_Status_Injecting"]);
+                UpdateStatus(statusMsg);
+
+                var result = await _pageInjector.InjectAndSubmitAsync(targetWebView, prompt, platform?.InputSelector, platform?.SubmitSelector, autoSubmit);
+                if (!result.Success)
                 {
-                    var injected = await _pageInjector.InjectAndSubmitAsync(webView, prompt, platform?.InputSelector, platform?.SubmitSelector, autoSubmit: false);
-                    if (!injected.Success)
-                    {
-                        Logger.LogError($"Clipboard prompt injection failed ({platform.Name}): {injected.Reason}");
-                        UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", injected.Message));
-                        return;
-                    }
+                    Logger.LogError($"Injection failed ({platform.Name}): {result.Reason}");
                 }
-
-                // 缓冲等待页面反应，让附件上传状态充分初始化
-                await Task.Delay(300);
-
-                UpdateStatus(LanguageManager.Instance["Main_Status_WaitingUpload"]);
-                var uploadReady = await _pageInjector.WaitForSubmitReadyAsync(webView, platform.InputSelector, platform.SubmitSelector, 300000);
-                if (!uploadReady.Success)
+                else if (!autoSubmit && string.Equals(_activeTabPlatformId, platform.Id, StringComparison.Ordinal))
                 {
-                    if (uploadReady.Reason == "TIMEOUT")
-                    {
-                        Logger.LogWarning($"Upload wait timed out ({platform.Name}); clipboard may be unsupported.");
-                        UpdateStatus(LanguageManager.Instance[HotkeyActionPlanner.GetUploadTimeoutStatusKey(clipboard)]);
-                    }
-                    else
-                    {
-                        Logger.LogError($"Upload wait failed ({platform.Name}): {uploadReady.Reason}");
-                        UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", uploadReady.Message));
-                    }
-                    return;
+                    targetWebView?.Focus();
+                    Keyboard.Focus(targetWebView);
                 }
-
-                if (autoSubmit)
-                {
-                    UpdateStatus(LanguageManager.Instance["Main_Status_Submitting"]);
-                    var submitResult = await _pageInjector.SubmitAsync(webView, platform.InputSelector, platform.SubmitSelector);
-                    if (!submitResult.Success)
-                    {
-                        Logger.LogError($"Submit after upload failed ({platform.Name}): {submitResult.Reason}");
-                        UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Failed", submitResult.Message));
-                        return;
-                    }
-                }
-
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_Success", autoSubmit ? LanguageManager.Instance["Inject_SendSuccess"] : LanguageManager.Instance["Inject_InjectSuccess"]));
-                return;
+                UpdateStatus(result.Success
+                    ? LanguageManager.Instance.GetString("Main_Status_Success", result.Message)
+                    : LanguageManager.Instance.GetString("Main_Status_Failed", result.Message));
             }
-
-            string statusMsg = !string.IsNullOrEmpty(actionName)
-                ? LanguageManager.Instance.GetString("Main_Status_Executing", actionName)
-                : (autoSubmit ? LanguageManager.Instance["Main_Status_Submitting"] : LanguageManager.Instance["Main_Status_Injecting"]);
-            UpdateStatus(statusMsg);
-
-            var result = await _pageInjector.InjectAndSubmitAsync(webView, prompt, platform?.InputSelector, platform?.SubmitSelector, autoSubmit);
-            if (!result.Success)
-            {
-                Logger.LogError($"Injection failed ({platform.Name}): {result.Reason}");
-            }
-            else if (!autoSubmit)
-            {
-                webView?.Focus();
-                Keyboard.Focus(webView);
-            }
-            UpdateStatus(result.Success
-                ? LanguageManager.Instance.GetString("Main_Status_Success", result.Message)
-                : LanguageManager.Instance.GetString("Main_Status_Failed", result.Message));
         }
 
         /// <summary>
@@ -1407,9 +1196,9 @@ namespace AIHelper.Views
         /// Returns false on timeout or a failed navigation; callers keep going anyway
         /// because the readiness probe is the real gate.
         /// </summary>
-        private async Task<bool> NavigateAndWaitAsync(string url, int timeoutMs = NavigationTimeoutMs)
+        private async Task<bool> NavigateAndWaitAsync(WebView2 targetWebView, string url, int timeoutMs = NavigationTimeoutMs)
         {
-            var core = webView?.CoreWebView2;
+            var core = targetWebView?.CoreWebView2;
             if (core == null || string.IsNullOrEmpty(url)) return false;
 
             var navTcs = new TaskCompletionSource<bool>();
@@ -1464,9 +1253,14 @@ namespace AIHelper.Views
         /// some platforms reload the page, which would discard a prompt injected too early.
         /// Returns false only when the page did not come back in a usable state.
         /// </summary>
-        private async Task<bool> StartNewChatAndWaitAsync(AiPlatform platform)
+        private Task<bool> StartNewChatAndWaitAsync(AiPlatform platform)
         {
-            var core = webView?.CoreWebView2;
+            return StartNewChatAndWaitAsync(webView, platform);
+        }
+
+        private async Task<bool> StartNewChatAndWaitAsync(WebView2 targetWebView, AiPlatform platform)
+        {
+            var core = targetWebView?.CoreWebView2;
             if (core == null) return false;
 
             string token = Guid.NewGuid().ToString("N");
@@ -1485,13 +1279,13 @@ namespace AIHelper.Views
             core.NavigationCompleted += onCompleted;
             try
             {
-                bool clicked = await _pageInjector.StartNewChatAsync(webView, platform.NewChatSelector, token);
+                bool clicked = await _pageInjector.StartNewChatAsync(targetWebView, platform.NewChatSelector, token);
                 if (!clicked)
                 {
                     // Either there is no new chat button, or the click already destroyed the
                     // script context before it could answer. The marker tells the two apart:
                     // it only survives as long as the original document does.
-                    string marker = await _pageInjector.GetPageTokenAsync(webView);
+                    string marker = await _pageInjector.GetPageTokenAsync(targetWebView);
                     if (!navStarted && marker == token)
                     {
                         // Nothing happened, the current page is still the one to inject into
@@ -1512,7 +1306,7 @@ namespace AIHelper.Views
                 {
                     // Backstop for document swaps that raise no navigation event:
                     // the marker only survives inside the original document.
-                    string current = await _pageInjector.GetPageTokenAsync(webView);
+                    string current = await _pageInjector.GetPageTokenAsync(targetWebView);
                     navStarted = current != token;
                 }
 
@@ -1540,7 +1334,7 @@ namespace AIHelper.Views
 
             // The DOM was rebuilt (either by the reload or by the SPA) — wait for it again
             UpdateStatus(LanguageManager.Instance["Main_Status_WaitingPage"]);
-            var ready = await _pageInjector.WaitPageReadyAsync(webView, platform.InputSelector);
+            var ready = await _pageInjector.WaitPageReadyAsync(targetWebView, platform.InputSelector);
             if (!ready.Success)
             {
                 Logger.LogError($"Page not ready after new chat ({platform.Name}): {ready.Reason}");
@@ -1565,33 +1359,12 @@ namespace AIHelper.Views
 
             if (cmbPlatforms.SelectedItem is AiPlatform platform)
             {
-                foreach (var p in _settings.Platforms) p.IsActive = (p.Id == platform.Id);
-                _settings.ActivePlatformId = platform.Id;
-                SettingsService.Instance.Save(_settings);
-
-                bool needProxy = ShouldUseProxy(platform);
-                if (needProxy != _currentWebViewUsesProxy)
+                if (_isBrowserMode)
                 {
-                    // Proxy setting changed, need to reinitialize WebView2
-                    await ReinitializeWebViewAsync(platform);
+                    SwitchToAiMode();
                 }
-                else if (await EnsureWebViewReadyAsync() && !string.IsNullOrEmpty(platform.Url))
-                {
-                    if (!IsSameSite(webView.CoreWebView2.Source, platform.Url))
-                    {
-                        webView.CoreWebView2.Navigate(platform.Url);
-                        UpdateStatus(LanguageManager.Instance.GetString("Main_Status_NavigatingTo", platform.Name));
-                    }
-                }
+                await ActivatePlatformTabAsync(platform, persistSelection: true);
             }
-        }
-
-        private void WebView_NavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
-        {
-            if (e.IsSuccess)
-                UpdateStatus(LanguageManager.Instance["Main_Status_PageLoadSuccess"]);
-            else
-                UpdateStatus(LanguageManager.Instance.GetString("Main_Status_PageLoadFailed", e.WebErrorStatus));
         }
 
         #region Browser Mode & Simulation
@@ -1628,48 +1401,14 @@ namespace AIHelper.Views
                 _currentBrowserWebViewUsesProxy = needProxy;
                 _currentBrowserProxyServer = proxyServer;
 
-                if (webView?.CoreWebView2 != null && _currentWebViewUsesProxy == needProxy && (!needProxy || (_settings?.ProxyServer?.Trim() ?? "") == proxyServer))
+                var env = await GetOrCreateEnvironmentAsync(needProxy, proxyServer);
+                if (env != null)
                 {
-                    await browserWebView.EnsureCoreWebView2Async(webView.CoreWebView2.Environment);
+                    await browserWebView.EnsureCoreWebView2Async(env);
                 }
                 else
                 {
-                    CoreWebView2EnvironmentOptions options = null;
-                    if (needProxy)
-                    {
-                        options = new CoreWebView2EnvironmentOptions
-                        {
-                            AdditionalBrowserArguments = $"--proxy-server=\"{proxyServer}\""
-                        };
-                    }
-                    string userDataFolder = GetUserDataFolder(needProxy);
-                    CoreWebView2Environment env = null;
-                    const int maxRetries = 3;
-                    for (int attempt = 1; attempt <= maxRetries; attempt++)
-                    {
-                        try
-                        {
-                            env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-                            break;
-                        }
-                        catch (System.Runtime.InteropServices.COMException ex) when (attempt < maxRetries)
-                        {
-                            Logger.LogError($"Browser WebView2 CreateAsync attempt {attempt} failed, retrying...", ex);
-                            await Task.Delay(500 * attempt);
-                        }
-                        catch (Exception ex) when (attempt < maxRetries)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Browser CreateAsync attempt {attempt} failed: {ex.Message}");
-                            await Task.Delay(500 * attempt);
-                        }
-                    }
-
-                    if (env == null)
-                    {
-                        env = await CoreWebView2Environment.CreateAsync(null, null, options);
-                    }
-
-                    await browserWebView.EnsureCoreWebView2Async(env);
+                    await browserWebView.EnsureCoreWebView2Async(null);
                 }
 
                 if (browserWebView?.CoreWebView2 != null)
@@ -1753,13 +1492,12 @@ namespace AIHelper.Views
                 if (RejectWhileBatchRunning()) return;
                 _isBrowserMode = true;
                 pnlAiModeControls.Visibility = Visibility.Collapsed;
+                if (aiTabBar != null) aiTabBar.Visibility = Visibility.Collapsed;
                 pnlBrowserModeControls.Visibility = Visibility.Visible;
                 pnlBottomAiActions.Visibility = Visibility.Collapsed;
 
-                if (webView != null)
-                {
-                    webView.Visibility = Visibility.Collapsed;
-                }
+                UpdateTabVisibilities();
+                ScheduleImmediateSweepIfNeeded();
 
                 bool ready = await EnsureBrowserWebViewReadyAsync();
                 if (!ready) return;
@@ -1799,6 +1537,7 @@ namespace AIHelper.Views
 
                 pnlBrowserModeControls.Visibility = Visibility.Collapsed;
                 pnlAiModeControls.Visibility = Visibility.Visible;
+                if (aiTabBar != null) aiTabBar.Visibility = Visibility.Visible;
                 pnlBottomAiActions.Visibility = Visibility.Visible;
 
                 if (browserWebView != null)
@@ -1806,12 +1545,23 @@ namespace AIHelper.Views
                     browserWebView.Visibility = Visibility.Collapsed;
                 }
 
-                if (webView != null)
-                {
-                    webView.Visibility = Visibility.Visible;
-                }
+                UpdateTabVisibilities();
+                RefreshAiTabBar();
 
-                UpdateStatus(LanguageManager.Instance["Main_Status_Ready"]);
+                if (GetActiveAiTabSession() == null)
+                {
+                    var active = _settings?.Platforms?.FirstOrDefault(p => p.Id == _activeTabPlatformId)
+                              ?? _settings?.GetActivePlatform();
+                    if (active != null)
+                    {
+                        _ = ActivatePlatformTabAsync(active, persistSelection: false);
+                    }
+                }
+                else
+                {
+                    TouchActiveTab();
+                    UpdateStatus(LanguageManager.Instance["Main_Status_Ready"]);
+                }
             }
             catch (Exception ex)
             {
@@ -2162,6 +1912,7 @@ namespace AIHelper.Views
             ShowUpdateIndicator(_availableUpdate);
             UpdateMaximizeRestoreState();
             LoadQuickActions();
+            RefreshAiTabBar();
 
             if (_settings?.EnableContextMenu == true)
             {
@@ -2222,22 +1973,8 @@ namespace AIHelper.Views
 
                     ((App)Application.Current)?.UpdateTrayMenu();
 
-                    // Check if proxy settings changed for active platform.
-                    // A running batch owns the WebView — it picks the change up on its next platform switch.
-                    var active = _settings.GetActivePlatform();
-                    if (!IsBatchImageRunning && active != null && !string.IsNullOrEmpty(active.Url))
-                    {
-                        bool needProxy = ShouldUseProxy(active);
-                        if (needProxy != _currentWebViewUsesProxy)
-                        {
-                            // Proxy config changed, reinitialize WebView2
-                            await ReinitializeWebViewAsync(active);
-                        }
-                        else if (await EnsureWebViewReadyAsync())
-                        {
-                            webView.CoreWebView2.Navigate(active.Url);
-                        }
-                    }
+                    // Reconcile all AI tabs with updated platform/proxy/auto-close settings
+                    await ReconcileTabsAfterSettingsSavedAsync();
 
                     // Check if proxy settings changed for simulation visit / browser mode
                     bool browserNeedProxy = ShouldSimulateVisitUseProxy();
@@ -2290,12 +2027,14 @@ namespace AIHelper.Views
         {
             SaveWindowSize();
             this.Hide();
+            OnMainWindowHidden();
         }
 
         private void BtnClose_Click(object sender, RoutedEventArgs e)
         {
             SaveWindowSize();
             this.Hide();
+            OnMainWindowHidden();
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -2305,6 +2044,7 @@ namespace AIHelper.Views
             {
                 e.Cancel = true;
                 this.Hide();
+                OnMainWindowHidden();
                 return;
             }
             base.OnClosing(e);
@@ -2314,11 +2054,13 @@ namespace AIHelper.Views
         {
             SaveWindowSize();
             IsClosed = true;
+            StopTabIdleTimer();
             this.SizeChanged -= MainWindow_SizeChanged;
             this.StateChanged -= MainWindow_StateChanged;
             // 静态事件会持有窗口引用，窗口可能被重建，必须解绑
             UpdateCheckService.UpdateAvailable -= UpdateCheckService_UpdateAvailable;
             LanguageManager.Instance.LanguageChanged -= LanguageManager_LanguageChanged;
+            CloseAllTabSessions();
             DestroyBrowserWebView();
             base.OnClosed(e);
         }

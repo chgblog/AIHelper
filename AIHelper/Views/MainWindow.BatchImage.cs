@@ -152,6 +152,7 @@ namespace AIHelper.Views
         private void SetBatchUiLocked(bool locked)
         {
             if (cmbPlatforms != null) cmbPlatforms.IsEnabled = !locked;
+            if (aiTabBar != null) aiTabBar.IsEnabled = !locked;
             if (btnSwitchToBrowser != null) btnSwitchToBrowser.IsEnabled = !locked;
         }
 

@@ -80,6 +80,18 @@ namespace AIHelper.Views
             txtBatchMaxInterval.Text = _settings.BatchImageMaxIntervalSeconds.ToString();
             UpdateBatchSavePathTip();
 
+            LoadTabCloseSetting(
+                _settings.InactiveTabCloseMinutes,
+                AppSettings.DefaultInactiveTabCloseMinutes,
+                cbiInactiveCloseMinutes, cbiInactiveCloseImmediate, cbiInactiveCloseNever,
+                txtInactiveTabCloseMinutes);
+            LoadTabCloseSetting(
+                _settings.AllTabsCloseMinutes,
+                AppSettings.DefaultAllTabsCloseMinutes,
+                cbiAllCloseMinutes, cbiAllCloseImmediate, cbiAllCloseNever,
+                txtAllTabsCloseMinutes);
+            UpdateTabCloseControlStates();
+
             UpdateSelectionToolbarControlStates();
             UpdateAutoHideTip();
             txtProxyServer.Text = _settings.ProxyServer ?? "";
@@ -283,6 +295,20 @@ namespace AIHelper.Views
             _settings.BatchImageMinIntervalSeconds = batchMinInterval;
             _settings.BatchImageMaxIntervalSeconds = batchMaxInterval;
             
+            if (!TryReadTabCloseSetting(cmbInactiveTabCloseMode, txtInactiveTabCloseMinutes, out int inactiveTabCloseMinutes) ||
+                !TryReadTabCloseSetting(cmbAllTabsCloseMode, txtAllTabsCloseMinutes, out int allTabsCloseMinutes))
+            {
+                tabControl.SelectedIndex = 0;
+                MessageBox.Show(
+                    LanguageManager.Instance["Settings_General_TabCloseValidateError"],
+                    LanguageManager.Instance["Notice"],
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return false;
+            }
+            _settings.InactiveTabCloseMinutes = inactiveTabCloseMinutes;
+            _settings.AllTabsCloseMinutes = allTabsCloseMinutes;
+
             string newProxy = txtProxyServer.Text?.Trim() ?? "";
             bool proxyChanged = (_settings.ProxyServer ?? "") != newProxy;
             _settings.ProxyServer = newProxy;
@@ -327,6 +353,84 @@ namespace AIHelper.Views
             else
             {
                 _settings.EnableContextMenu = enable;
+            }
+        }
+
+        private static void LoadTabCloseSetting(
+            int configuredMinutes,
+            int defaultMinutes,
+            ComboBoxItem cbiMinutes,
+            ComboBoxItem cbiImmediate,
+            ComboBoxItem cbiNever,
+            TextBox txtMinutes)
+        {
+            int normalized = AiTabLifecyclePolicy.NormalizeCloseMinutes(configuredMinutes);
+            if (normalized == AppSettings.TabCloseNever)
+            {
+                cbiNever.IsSelected = true;
+                txtMinutes.Text = defaultMinutes.ToString();
+            }
+            else if (normalized == AppSettings.TabCloseImmediately)
+            {
+                cbiImmediate.IsSelected = true;
+                txtMinutes.Text = defaultMinutes.ToString();
+            }
+            else
+            {
+                cbiMinutes.IsSelected = true;
+                txtMinutes.Text = normalized.ToString();
+            }
+        }
+
+        private static bool TryReadTabCloseSetting(ComboBox cmbMode, TextBox txtMinutes, out int resultMinutes)
+        {
+            resultMinutes = AppSettings.TabCloseNever;
+            string tag = (cmbMode?.SelectedItem as ComboBoxItem)?.Tag as string ?? "minutes";
+            if (tag == "never")
+            {
+                resultMinutes = AppSettings.TabCloseNever;
+                return true;
+            }
+            if (tag == "immediate")
+            {
+                resultMinutes = AppSettings.TabCloseImmediately;
+                return true;
+            }
+            if (int.TryParse(txtMinutes?.Text?.Trim(), out int minutes) && minutes > 0)
+            {
+                resultMinutes = minutes;
+                return true;
+            }
+            return false;
+        }
+
+        private void CmbTabCloseMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            UpdateTabCloseControlStates();
+        }
+
+        private void UpdateTabCloseControlStates()
+        {
+            bool inactiveUseMinutes = ((cmbInactiveTabCloseMode?.SelectedItem as ComboBoxItem)?.Tag as string) == "minutes";
+            if (txtInactiveTabCloseMinutes != null)
+            {
+                txtInactiveTabCloseMinutes.IsEnabled = inactiveUseMinutes;
+                txtInactiveTabCloseMinutes.Visibility = inactiveUseMinutes ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (tbInactiveTabCloseMinutesUnit != null)
+            {
+                tbInactiveTabCloseMinutesUnit.Visibility = inactiveUseMinutes ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            bool allUseMinutes = ((cmbAllTabsCloseMode?.SelectedItem as ComboBoxItem)?.Tag as string) == "minutes";
+            if (txtAllTabsCloseMinutes != null)
+            {
+                txtAllTabsCloseMinutes.IsEnabled = allUseMinutes;
+                txtAllTabsCloseMinutes.Visibility = allUseMinutes ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (tbAllTabsCloseMinutesUnit != null)
+            {
+                tbAllTabsCloseMinutesUnit.Visibility = allUseMinutes ? Visibility.Visible : Visibility.Collapsed;
             }
         }
 

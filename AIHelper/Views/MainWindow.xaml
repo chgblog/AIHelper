@@ -93,6 +93,7 @@
                 <RowDefinition Height="40"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="34"/>
             </Grid.RowDefinitions>
@@ -208,13 +209,20 @@
                 </StackPanel>
             </Grid>
 
+            <!-- AI Platform Tab Bar -->
+            <Border x:Name="aiTabBar" Grid.Row="1" Background="#161622" BorderBrush="#2a2a42" BorderThickness="0,1,0,1" Padding="8,0">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="pnlAiTabs" Orientation="Horizontal" VerticalAlignment="Center"/>
+                </ScrollViewer>
+            </Border>
+
             <!-- Action Panel -->
-            <local:ActionPanelControl x:Name="actionPanel" Grid.Row="1" Visibility="Collapsed" 
+            <local:ActionPanelControl x:Name="actionPanel" Grid.Row="2" Visibility="Collapsed" 
                                       ActionSubmitted="ActionPanel_ActionSubmitted"
                                       CloseRequested="ActionPanel_CloseRequested"/>
 
             <!-- Page preset bar: recording / test result. The batch window is hidden meanwhile so the page is visible. -->
-            <Border x:Name="presetBar" Grid.Row="2" Visibility="Collapsed" Background="#4c2a8c" Padding="12,6">
+            <Border x:Name="presetBar" Grid.Row="3" Visibility="Collapsed" Background="#4c2a8c" Padding="12,6">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -231,10 +239,21 @@
             </Border>
 
             <!-- WebView2 Container -->
-            <Grid x:Name="webViewContainer" Grid.Row="3"/>
+            <Grid x:Name="webViewContainer" Grid.Row="4"/>
+
+            <!-- Overlay shown when the active AI tab was closed/released to save memory -->
+            <Border x:Name="pnlTabReleasedOverlay" Grid.Row="4" Visibility="Collapsed" Background="#1a1a2e">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding [Main_Tab_ReleasedMessage], Source={x:Static services:LanguageManager.Instance}}"
+                               Foreground="#a0a0b0" FontSize="14" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                    <Button Content="{Binding [Main_Tab_Reload], Source={x:Static services:LanguageManager.Instance}}"
+                            Click="BtnReloadActiveTab_Click" Padding="16,6" HorizontalAlignment="Center"
+                            Background="#7c3aed" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                </StackPanel>
+            </Border>
 
             <!-- Bottom Taskbar (Status & Quick Actions) -->
-            <Grid Grid.Row="4" Background="#161622">
+            <Grid Grid.Row="5" Background="#161622">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>

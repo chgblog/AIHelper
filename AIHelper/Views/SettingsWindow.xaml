@@ -45,6 +45,41 @@
 
                             <Border Height="1" Background="#3a3a5e" Margin="0,15,0,15"/>
 
+                            <TextBlock Text="{Binding [Settings_General_TabCloseSettings], Source={x:Static services:LanguageManager.Instance}}" Margin="0,0,0,10" FontWeight="Bold" Foreground="#e0e0e0"/>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding [Settings_General_InactiveTabClose], Source={x:Static services:LanguageManager.Instance}}" Foreground="#e0e0e0" VerticalAlignment="Center" Margin="0,0,10,8"/>
+                                <ComboBox x:Name="cmbInactiveTabCloseMode" Grid.Row="0" Grid.Column="1" Width="140" Margin="0,0,8,8" Background="#1a1a2e" Foreground="#e0e0e0" SelectionChanged="CmbTabCloseMode_SelectionChanged">
+                                    <ComboBoxItem x:Name="cbiInactiveCloseMinutes" Content="{Binding [Settings_General_TabCloseMode_Minutes], Source={x:Static services:LanguageManager.Instance}}" Tag="minutes"/>
+                                    <ComboBoxItem x:Name="cbiInactiveCloseImmediate" Content="{Binding [Settings_General_TabCloseMode_Immediate], Source={x:Static services:LanguageManager.Instance}}" Tag="immediate"/>
+                                    <ComboBoxItem x:Name="cbiInactiveCloseNever" Content="{Binding [Settings_General_TabCloseMode_Never], Source={x:Static services:LanguageManager.Instance}}" Tag="never"/>
+                                </ComboBox>
+                                <TextBox x:Name="txtInactiveTabCloseMinutes" Grid.Row="0" Grid.Column="2" Width="64" Margin="0,0,6,8" Padding="5,3" Background="#1a1a2e" Foreground="#e0e0e0" BorderBrush="#3a3a5e" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="tbInactiveTabCloseMinutesUnit" Grid.Row="0" Grid.Column="3" Text="{Binding [Settings_General_Minutes], Source={x:Static services:LanguageManager.Instance}}" Foreground="#a0a0b0" VerticalAlignment="Center" Margin="0,0,0,8"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding [Settings_General_AllTabsClose], Source={x:Static services:LanguageManager.Instance}}" Foreground="#e0e0e0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ComboBox x:Name="cmbAllTabsCloseMode" Grid.Row="1" Grid.Column="1" Width="140" Margin="0,0,8,0" Background="#1a1a2e" Foreground="#e0e0e0" SelectionChanged="CmbTabCloseMode_SelectionChanged">
+                                    <ComboBoxItem x:Name="cbiAllCloseMinutes" Content="{Binding [Settings_General_TabCloseMode_Minutes], Source={x:Static services:LanguageManager.Instance}}" Tag="minutes"/>
+                                    <ComboBoxItem x:Name="cbiAllCloseImmediate" Content="{Binding [Settings_General_TabCloseMode_Immediate], Source={x:Static services:LanguageManager.Instance}}" Tag="immediate"/>
+                                    <ComboBoxItem x:Name="cbiAllCloseNever" Content="{Binding [Settings_General_TabCloseMode_Never], Source={x:Static services:LanguageManager.Instance}}" Tag="never"/>
+                                </ComboBox>
+                                <TextBox x:Name="txtAllTabsCloseMinutes" Grid.Row="1" Grid.Column="2" Width="64" Margin="0,0,6,0" Padding="5,3" Background="#1a1a2e" Foreground="#e0e0e0" BorderBrush="#3a3a5e" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="tbAllTabsCloseMinutesUnit" Grid.Row="1" Grid.Column="3" Text="{Binding [Settings_General_Minutes], Source={x:Static services:LanguageManager.Instance}}" Foreground="#a0a0b0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <TextBlock Text="{Binding [Settings_General_TabCloseTip], Source={x:Static services:LanguageManager.Instance}}" Margin="0,2,0,0" Foreground="#a0a0b0" FontSize="12" TextWrapping="Wrap"/>
+
+                            <Border Height="1" Background="#3a3a5e" Margin="0,15,0,15"/>
+
                             <TextBlock Text="{Binding [Settings_General_ProxySettings], Source={x:Static services:LanguageManager.Instance}}" Margin="0,0,0,10" FontWeight="Bold" Foreground="#e0e0e0"/>
                             <Grid Margin="0,0,0,5">
                                 <Grid.ColumnDefinitions>

@@ -1122,6 +1122,17 @@
             }
         },
 
+        /// Synchronous lightweight check for whether the AI is currently streaming/generating a reply.
+        isGenerating: function(inputSelector) {
+            try {
+                const platform = detectPlatform();
+                const inputEl = findInput(platform, inputSelector);
+                return { ok: true, generating: !!isGeneratingNow(inputEl) };
+            } catch (err) {
+                return { ok: false, generating: false };
+            }
+        },
+
         /// One-shot report of the generation state. Deliberately synchronous: the host
         /// does the waiting, because page timers get throttled while the window is hidden.
         probeImages: function(inputSelector, minSize) {
