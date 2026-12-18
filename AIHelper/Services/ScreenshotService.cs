@@ -1,23 +1,29 @@
 // Copyright (C) 2026 chgblog
 // SPDX-License-Identifier: GPL-3.0
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using AIHelper.Models;
 
 namespace AIHelper.Services
 {
     /// <summary>
-    /// 屏幕截图捕获、裁剪、保存以及选区/工具条定位计算服务
+    /// 屏幕截图捕获、裁剪、马赛克处理、保存以及选区/工具条定位计算服务
     /// </summary>
     public static class ScreenshotService
     {
         public const int MinSelectionPixels = 5;
         public const double ToolbarVerticalGapDip = 10.0;
+        public const int MinMosaicBrushSize = 8;
+        public const int MaxMosaicBrushSize = 80;
+        public const int DefaultMosaicBrushSize = 24;
 
         [DllImport("gdi32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -34,7 +40,7 @@ namespace AIHelper.Services
                 bounds = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
             }
 
-            using (var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb))
+            using (var bitmap = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (var graphics = Graphics.FromImage(bitmap))
             {
                 graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
@@ -132,6 +138,250 @@ namespace AIHelper.Services
             var standalone = new WriteableBitmap(cropped);
             standalone.Freeze();
             return standalone;
+        }
+
+        /// <summary>
+        /// 限制马赛克画笔大小到有效范围
+        /// </summary>
+        internal static int ClampMosaicBrushSize(int brushSize)
+        {
+            return ClampInt(brushSize, MinMosaicBrushSize, MaxMosaicBrushSize);
+        }
+
+        /// <summary>
+        /// 根据方形画笔像素尺寸计算马赛克像素块边长
+        /// </summary>
+        internal static int ComputeMosaicBlockSize(int brushSizePx)
+        {
+            int clamped = Math.Max(4, brushSizePx);
+            return ClampInt(clamped / 2, 6, 14);
+        }
+
+        /// <summary>
+        /// 将任意 BitmapSource 转换为 Bgra32 像素缓冲区
+        /// </summary>
+        internal static (byte[] Pixels, int Width, int Height, int Stride) ExtractBgra32Pixels(BitmapSource source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+
+            BitmapSource bgra = source.Format == PixelFormats.Bgra32
+                ? source
+                : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+
+            int width = bgra.PixelWidth;
+            int height = bgra.PixelHeight;
+            int stride = width * 4;
+            byte[] pixels = new byte[height * stride];
+            bgra.CopyPixels(pixels, stride, 0);
+            return (pixels, width, height, stride);
+        }
+
+        /// <summary>
+        /// 从 Bgra32 像素缓冲区创建可写位图
+        /// </summary>
+        internal static WriteableBitmap CreateWriteableBgra32(byte[] pixels, int width, int height, int stride, double dpiX = 96, double dpiY = 96)
+        {
+            var wb = new WriteableBitmap(
+                width,
+                height,
+                dpiX > 0 ? dpiX : 96,
+                dpiY > 0 ? dpiY : 96,
+                PixelFormats.Bgra32,
+                null);
+            wb.WritePixels(new Int32Rect(0, 0, width, height), pixels, stride, 0);
+            return wb;
+        }
+
+        /// <summary>
+        /// 从 Bgra32 像素缓冲区创建独立的冻结 BitmapSource
+        /// </summary>
+        internal static BitmapSource CreateFrozenBitmapFromPixels(byte[] pixels, int width, int height, int stride, double dpiX = 96, double dpiY = 96)
+        {
+            var wb = CreateWriteableBgra32(pixels, width, height, stride, dpiX, dpiY);
+            wb.Freeze();
+            return wb;
+        }
+
+        /// <summary>
+        /// 在 BGRA32 像素缓冲区上沿起止点用方形画笔绘制马赛克（基于原始像素块均值填充，返回发生变化的像素脏区域）
+        /// </summary>
+        internal static Int32Rect ApplySquareMosaicStrokeToBuffer(
+            byte[] originalPixels,
+            byte[] targetPixels,
+            int width,
+            int height,
+            int stride,
+            System.Windows.Point fromPx,
+            System.Windows.Point toPx,
+            int brushSizePx,
+            int blockSizePx = 0)
+        {
+            if (originalPixels == null || targetPixels == null || width <= 0 || height <= 0 || stride < width * 4)
+            {
+                return Int32Rect.Empty;
+            }
+
+            int brush = Math.Max(4, brushSizePx);
+            int block = blockSizePx > 0 ? blockSizePx : ComputeMosaicBlockSize(brush);
+            double half = brush / 2.0;
+
+            double dx = toPx.X - fromPx.X;
+            double dy = toPx.Y - fromPx.Y;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            double stepSize = Math.Max(1.0, brush / 4.0);
+            int steps = Math.Max(1, (int)Math.Ceiling(distance / stepSize));
+
+            int dirtyMinX = width;
+            int dirtyMinY = height;
+            int dirtyMaxX = -1;
+            int dirtyMaxY = -1;
+
+            var visitedBlocks = new HashSet<long>();
+
+            for (int s = 0; s <= steps; s++)
+            {
+                double t = (double)s / steps;
+                double cx = fromPx.X + dx * t;
+                double cy = fromPx.Y + dy * t;
+
+                int rectLeft = (int)Math.Floor(cx - half);
+                int rectTop = (int)Math.Floor(cy - half);
+                int rectRight = rectLeft + brush - 1;
+                int rectBottom = rectTop + brush - 1;
+
+                if (rectRight < 0 || rectBottom < 0 || rectLeft >= width || rectTop >= height)
+                {
+                    continue;
+                }
+
+                int minX = ClampInt(rectLeft, 0, width - 1);
+                int minY = ClampInt(rectTop, 0, height - 1);
+                int maxX = ClampInt(rectRight, 0, width - 1);
+                int maxY = ClampInt(rectBottom, 0, height - 1);
+
+                int startBlockX = (minX / block) * block;
+                int startBlockY = (minY / block) * block;
+
+                for (int by = startBlockY; by <= maxY; by += block)
+                {
+                    int bEndY = Math.Min(by + block, height);
+                    for (int bx = startBlockX; bx <= maxX; bx += block)
+                    {
+                        int bEndX = Math.Min(bx + block, width);
+                        long key = ((long)by << 32) | (uint)bx;
+                        if (!visitedBlocks.Add(key))
+                        {
+                            continue;
+                        }
+
+                        long sumB = 0;
+                        long sumG = 0;
+                        long sumR = 0;
+                        long sumA = 0;
+                        int count = 0;
+
+                        for (int py = by; py < bEndY; py++)
+                        {
+                            int rowOffset = py * stride;
+                            for (int px = bx; px < bEndX; px++)
+                            {
+                                int idx = rowOffset + px * 4;
+                                sumB += originalPixels[idx];
+                                sumG += originalPixels[idx + 1];
+                                sumR += originalPixels[idx + 2];
+                                sumA += originalPixels[idx + 3];
+                                count++;
+                            }
+                        }
+
+                        if (count == 0) continue;
+
+                        byte avgB = (byte)(sumB / count);
+                        byte avgG = (byte)(sumG / count);
+                        byte avgR = (byte)(sumR / count);
+                        byte avgA = (byte)(sumA / count);
+
+                        for (int py = by; py < bEndY; py++)
+                        {
+                            int rowOffset = py * stride;
+                            for (int px = bx; px < bEndX; px++)
+                            {
+                                int idx = rowOffset + px * 4;
+                                targetPixels[idx] = avgB;
+                                targetPixels[idx + 1] = avgG;
+                                targetPixels[idx + 2] = avgR;
+                                targetPixels[idx + 3] = avgA;
+                            }
+                        }
+
+                        if (bx < dirtyMinX) dirtyMinX = bx;
+                        if (by < dirtyMinY) dirtyMinY = by;
+                        if (bEndX - 1 > dirtyMaxX) dirtyMaxX = bEndX - 1;
+                        if (bEndY - 1 > dirtyMaxY) dirtyMaxY = bEndY - 1;
+                    }
+                }
+            }
+
+            if (dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY)
+            {
+                return Int32Rect.Empty;
+            }
+
+            return new Int32Rect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX + 1, dirtyMaxY - dirtyMinY + 1);
+        }
+
+        /// <summary>
+        /// 对指定位图应用一段方形马赛克画笔轨迹并返回新的冻结位图
+        /// </summary>
+        public static BitmapSource ApplySquareMosaic(
+            BitmapSource source,
+            System.Windows.Point fromPx,
+            System.Windows.Point toPx,
+            int brushSizePx,
+            int blockSizePx = 0)
+        {
+            if (source == null) return null;
+
+            var (originalPixels, width, height, stride) = ExtractBgra32Pixels(source);
+            byte[] workingPixels = (byte[])originalPixels.Clone();
+
+            ApplySquareMosaicStrokeToBuffer(
+                originalPixels,
+                workingPixels,
+                width,
+                height,
+                stride,
+                fromPx,
+                toPx,
+                brushSizePx,
+                blockSizePx);
+
+            return CreateFrozenBitmapFromPixels(workingPixels, width, height, stride, source.DpiX, source.DpiY);
+        }
+
+        /// <summary>
+        /// 创建截图工具条内置的“提取文字”AI 操作（提取文字并保留原排版）
+        /// </summary>
+        public static ActionItem CreateExtractTextAction()
+        {
+            string name = LanguageManager.Instance["SelectionToolbar_ExtractText"];
+            if (string.IsNullOrEmpty(name)) name = "提取文字";
+
+            string prompt = LanguageManager.Instance["Screenshot_ExtractText_Prompt"];
+            if (string.IsNullOrEmpty(prompt))
+            {
+                prompt = "请准确提取图片中的所有文字内容，并尽可能完整保留原有的排版结构（包括标题层级、段落换行、缩进、列表编号、表格对齐以及代码块格式等）。仅输出提取后的文字内容，不要添加额外的解释、总结或无关说明。";
+            }
+
+            return new ActionItem
+            {
+                Id = "builtin-screenshot-extract-text",
+                Name = name,
+                Icon = "📝",
+                Prompt = prompt,
+                IsBuiltIn = true,
+                PlatformId = ""
+            };
         }
 
         /// <summary>

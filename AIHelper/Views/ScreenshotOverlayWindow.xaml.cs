@@ -1,6 +1,7 @@
 // Copyright (C) 2026 chgblog
 // SPDX-License-Identifier: GPL-3.0
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -14,12 +15,13 @@ using AIHelper.Services;
 namespace AIHelper.Views
 {
     /// <summary>
-    /// 全屏截图选区覆盖层：冻结当前屏幕，支持鼠标拖拽框选区域、重新框选、右键/Esc 取消
+    /// 全屏截图选区覆盖层：冻结当前屏幕，支持鼠标拖拽框选区域、选区内方形画笔打马赛克与撤销、重新框选、右键/Esc 取消
     /// </summary>
     public partial class ScreenshotOverlayWindow : Window
     {
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const int MaxMosaicUndoSteps = 20;
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -32,11 +34,38 @@ namespace AIHelper.Views
         private bool _hasSelection;
         private System.Windows.Point _dragStartDip;
         private Rect _currentSelectionDip = Rect.Empty;
+        private Int32Rect _selectionCropRect = Int32Rect.Empty;
+
+        // 选区马赛克编辑状态
+        private byte[] _originalCroppedPixels;
+        private byte[] _workingCroppedPixels;
+        private int _workingStride;
+        private WriteableBitmap _workingCroppedBitmap;
+        private readonly List<byte[]> _mosaicUndoStack = new List<byte[]>();
+        private bool _isMosaicMode;
+        private bool _isPaintingMosaic;
+        private int _mosaicBrushSizeDip = ScreenshotService.DefaultMosaicBrushSize;
+        private System.Windows.Point _lastMosaicPx;
 
         /// <summary>
         /// 选区完成后触发，传入裁剪后的 BitmapSource 与选区在屏幕物理像素中的矩形
         /// </summary>
         public event Action<BitmapSource, Rect> SelectionCompleted;
+
+        /// <summary>
+        /// 选区图像被编辑（如打马赛克或撤销）后触发，传入最新的冻结 BitmapSource
+        /// </summary>
+        public event Action<BitmapSource> SelectionImageUpdated;
+
+        /// <summary>
+        /// 马赛克撤销可用状态变化时触发
+        /// </summary>
+        public event Action<bool> MosaicUndoStateChanged;
+
+        /// <summary>
+        /// 在覆盖层中通过右键退出马赛克模式时触发
+        /// </summary>
+        public event Action MosaicModeExited;
 
         /// <summary>
         /// 开始新的框选或清空选区时触发，用于隐藏已弹出的工具条
@@ -97,16 +126,219 @@ namespace AIHelper.Views
             }
         }
 
+        /// <summary>
+        /// 开启或关闭选区马赛克绘制模式
+        /// </summary>
+        public void SetMosaicMode(bool enabled, int brushSizeDip)
+        {
+            _mosaicBrushSizeDip = ScreenshotService.ClampMosaicBrushSize(brushSizeDip);
+            _isMosaicMode = enabled && _hasSelection && _workingCroppedBitmap != null;
+
+            if (!_isMosaicMode)
+            {
+                StopMosaicPaintingIfNeeded();
+                HideMosaicBrushCursor();
+            }
+            else
+            {
+                var pos = Mouse.GetPosition(rootGrid);
+                UpdateMosaicBrushCursor(pos);
+            }
+        }
+
+        /// <summary>
+        /// 更新方形马赛克画笔大小（DIP）
+        /// </summary>
+        public void SetMosaicBrushSize(int brushSizeDip)
+        {
+            _mosaicBrushSizeDip = ScreenshotService.ClampMosaicBrushSize(brushSizeDip);
+            if (_isMosaicMode && _hasSelection)
+            {
+                var pos = Mouse.GetPosition(rootGrid);
+                UpdateMosaicBrushCursor(pos);
+            }
+        }
+
+        /// <summary>
+        /// 撤销上一步马赛克涂抹
+        /// </summary>
+        public void UndoMosaicStroke()
+        {
+            if (!_hasSelection || _workingCroppedBitmap == null || _mosaicUndoStack.Count == 0)
+            {
+                return;
+            }
+
+            StopMosaicPaintingIfNeeded();
+
+            int lastIdx = _mosaicUndoStack.Count - 1;
+            byte[] prevPixels = _mosaicUndoStack[lastIdx];
+            _mosaicUndoStack.RemoveAt(lastIdx);
+
+            Buffer.BlockCopy(prevPixels, 0, _workingCroppedPixels, 0, _workingCroppedPixels.Length);
+            _workingCroppedBitmap.WritePixels(
+                new Int32Rect(0, 0, _selectionCropRect.Width, _selectionCropRect.Height),
+                _workingCroppedPixels,
+                _workingStride,
+                0);
+
+            MosaicUndoStateChanged?.Invoke(_mosaicUndoStack.Count > 0);
+            NotifySelectionImageUpdated();
+        }
+
         public void ClearSelection()
         {
             _isDragging = false;
             _hasSelection = false;
             _currentSelectionDip = Rect.Empty;
+            _selectionCropRect = Int32Rect.Empty;
+            ResetMosaicState();
             selectionBorder.Visibility = Visibility.Collapsed;
             sizeBadge.Visibility = Visibility.Collapsed;
             hintBanner.Visibility = Visibility.Visible;
             UpdateMaskGeometry();
             SelectionCleared?.Invoke();
+        }
+
+        private void ResetMosaicState()
+        {
+            StopMosaicPaintingIfNeeded();
+            _isMosaicMode = false;
+            _originalCroppedPixels = null;
+            _workingCroppedPixels = null;
+            _workingStride = 0;
+            _workingCroppedBitmap = null;
+            _mosaicUndoStack.Clear();
+            imgMosaicOverlay.Source = null;
+            imgMosaicOverlay.Visibility = Visibility.Collapsed;
+            HideMosaicBrushCursor();
+            MosaicUndoStateChanged?.Invoke(false);
+        }
+
+        private void StopMosaicPaintingIfNeeded()
+        {
+            if (_isPaintingMosaic)
+            {
+                _isPaintingMosaic = false;
+                if (rootGrid.IsMouseCaptured)
+                {
+                    rootGrid.ReleaseMouseCapture();
+                }
+            }
+        }
+
+        private void HideMosaicBrushCursor()
+        {
+            mosaicBrushCursor.Visibility = Visibility.Collapsed;
+        }
+
+        private void UpdateMosaicBrushCursor(System.Windows.Point posDip)
+        {
+            if (!_isMosaicMode || !_hasSelection || _currentSelectionDip.IsEmpty)
+            {
+                HideMosaicBrushCursor();
+                return;
+            }
+
+            if (!_isPaintingMosaic && !_currentSelectionDip.Contains(posDip))
+            {
+                HideMosaicBrushCursor();
+                return;
+            }
+
+            double clampedX = Math.Max(_currentSelectionDip.Left, Math.Min(_currentSelectionDip.Right, posDip.X));
+            double clampedY = Math.Max(_currentSelectionDip.Top, Math.Min(_currentSelectionDip.Bottom, posDip.Y));
+            double size = _mosaicBrushSizeDip;
+
+            mosaicBrushCursor.Width = size;
+            mosaicBrushCursor.Height = size;
+            Canvas.SetLeft(mosaicBrushCursor, clampedX - size / 2.0);
+            Canvas.SetTop(mosaicBrushCursor, clampedY - size / 2.0);
+            mosaicBrushCursor.Visibility = Visibility.Visible;
+        }
+
+        private System.Windows.Point DipToSelectionPixel(System.Windows.Point posDip)
+        {
+            double clampedX = Math.Max(_currentSelectionDip.Left, Math.Min(_currentSelectionDip.Right, posDip.X));
+            double clampedY = Math.Max(_currentSelectionDip.Top, Math.Min(_currentSelectionDip.Bottom, posDip.Y));
+
+            double scaleX = _currentSelectionDip.Width > 0 ? _selectionCropRect.Width / _currentSelectionDip.Width : 1.0;
+            double scaleY = _currentSelectionDip.Height > 0 ? _selectionCropRect.Height / _currentSelectionDip.Height : 1.0;
+
+            double pxX = (clampedX - _currentSelectionDip.Left) * scaleX;
+            double pxY = (clampedY - _currentSelectionDip.Top) * scaleY;
+            return new System.Windows.Point(pxX, pxY);
+        }
+
+        private int GetMosaicBrushSizePx()
+        {
+            double scaleX = _currentSelectionDip.Width > 0 ? _selectionCropRect.Width / _currentSelectionDip.Width : 1.0;
+            return Math.Max(4, (int)Math.Round(_mosaicBrushSizeDip * scaleX));
+        }
+
+        private void PushMosaicUndoSnapshot()
+        {
+            if (_workingCroppedPixels == null) return;
+            if (_mosaicUndoStack.Count >= MaxMosaicUndoSteps)
+            {
+                _mosaicUndoStack.RemoveAt(0);
+            }
+            _mosaicUndoStack.Add((byte[])_workingCroppedPixels.Clone());
+            MosaicUndoStateChanged?.Invoke(true);
+        }
+
+        private void ApplyMosaicSegment(System.Windows.Point fromPx, System.Windows.Point toPx)
+        {
+            if (_originalCroppedPixels == null || _workingCroppedPixels == null || _workingCroppedBitmap == null)
+            {
+                return;
+            }
+
+            int brushPx = GetMosaicBrushSizePx();
+            var dirtyRect = ScreenshotService.ApplySquareMosaicStrokeToBuffer(
+                _originalCroppedPixels,
+                _workingCroppedPixels,
+                _selectionCropRect.Width,
+                _selectionCropRect.Height,
+                _workingStride,
+                fromPx,
+                toPx,
+                brushPx);
+
+            if (!dirtyRect.IsEmpty && dirtyRect.Width > 0 && dirtyRect.Height > 0)
+            {
+                _workingCroppedBitmap.WritePixels(
+                    dirtyRect,
+                    _workingCroppedPixels,
+                    _workingStride,
+                    dirtyRect.X,
+                    dirtyRect.Y);
+            }
+        }
+
+        private BitmapSource GetCurrentCroppedBitmapSnapshot()
+        {
+            if (_workingCroppedPixels == null || _selectionCropRect.IsEmpty)
+            {
+                return null;
+            }
+
+            return ScreenshotService.CreateFrozenBitmapFromPixels(
+                _workingCroppedPixels,
+                _selectionCropRect.Width,
+                _selectionCropRect.Height,
+                _workingStride,
+                _screenBitmap.DpiX,
+                _screenBitmap.DpiY);
+        }
+
+        private void NotifySelectionImageUpdated()
+        {
+            var snapshot = GetCurrentCroppedBitmapSnapshot();
+            if (snapshot != null)
+            {
+                SelectionImageUpdated?.Invoke(snapshot);
+            }
         }
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -115,19 +347,50 @@ namespace AIHelper.Views
             {
                 e.Handled = true;
                 CancelAndClose();
+                return;
+            }
+
+            if (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                if (_hasSelection && _mosaicUndoStack.Count > 0)
+                {
+                    e.Handled = true;
+                    UndoMosaicStroke();
+                }
             }
         }
 
         private void RootGrid_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            var posDip = e.GetPosition(rootGrid);
+
+            // 马赛克模式下，在选区内按下左键进行方形画笔涂抹；选区外点击不误删已有马赛克
+            if (_isMosaicMode && _hasSelection && _workingCroppedBitmap != null)
+            {
+                if (_currentSelectionDip.Contains(posDip))
+                {
+                    PushMosaicUndoSnapshot();
+                    _isPaintingMosaic = true;
+                    rootGrid.CaptureMouse();
+
+                    var startPx = DipToSelectionPixel(posDip);
+                    _lastMosaicPx = startPx;
+                    ApplyMosaicSegment(startPx, startPx);
+                    UpdateMosaicBrushCursor(posDip);
+                }
+                e.Handled = true;
+                return;
+            }
+
             if (_hasSelection)
             {
+                ResetMosaicState();
                 SelectionCleared?.Invoke();
             }
 
             _isDragging = true;
             _hasSelection = false;
-            _dragStartDip = e.GetPosition(rootGrid);
+            _dragStartDip = posDip;
             _currentSelectionDip = new Rect(_dragStartDip, _dragStartDip);
             hintBanner.Visibility = Visibility.Collapsed;
             rootGrid.CaptureMouse();
@@ -137,9 +400,22 @@ namespace AIHelper.Views
 
         private void RootGrid_MouseMove(object sender, MouseEventArgs e)
         {
+            var currentPos = e.GetPosition(rootGrid);
+
+            if (_isMosaicMode && _hasSelection)
+            {
+                UpdateMosaicBrushCursor(currentPos);
+                if (_isPaintingMosaic)
+                {
+                    var currPx = DipToSelectionPixel(currentPos);
+                    ApplyMosaicSegment(_lastMosaicPx, currPx);
+                    _lastMosaicPx = currPx;
+                }
+                return;
+            }
+
             if (!_isDragging) return;
 
-            var currentPos = e.GetPosition(rootGrid);
             _currentSelectionDip = ScreenshotService.NormalizeSelectionRect(
                 _dragStartDip,
                 currentPos,
@@ -150,6 +426,18 @@ namespace AIHelper.Views
 
         private void RootGrid_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
+            if (_isPaintingMosaic)
+            {
+                var endPos = e.GetPosition(rootGrid);
+                var endPx = DipToSelectionPixel(endPos);
+                ApplyMosaicSegment(_lastMosaicPx, endPx);
+                StopMosaicPaintingIfNeeded();
+                UpdateMosaicBrushCursor(endPos);
+                NotifySelectionImageUpdated();
+                e.Handled = true;
+                return;
+            }
+
             if (!_isDragging) return;
 
             _isDragging = false;
@@ -158,10 +446,10 @@ namespace AIHelper.Views
                 rootGrid.ReleaseMouseCapture();
             }
 
-            var endPos = e.GetPosition(rootGrid);
+            var dragEndPos = e.GetPosition(rootGrid);
             _currentSelectionDip = ScreenshotService.NormalizeSelectionRect(
                 _dragStartDip,
-                endPos,
+                dragEndPos,
                 rootGrid.ActualWidth,
                 rootGrid.ActualHeight);
 
@@ -181,6 +469,7 @@ namespace AIHelper.Views
             }
 
             _hasSelection = true;
+            _selectionCropRect = cropRect;
             UpdateSelectionVisuals();
 
             var cropped = ScreenshotService.CropBitmap(_screenBitmap, cropRect);
@@ -189,6 +478,8 @@ namespace AIHelper.Views
                 ClearSelection();
                 return;
             }
+
+            InitializeMosaicLayer(cropped);
 
             var selectionScreenPx = new Rect(
                 _virtualBoundsPx.Left + cropRect.X,
@@ -200,9 +491,50 @@ namespace AIHelper.Views
             e.Handled = true;
         }
 
+        private void InitializeMosaicLayer(BitmapSource cropped)
+        {
+            var (pixels, width, height, stride) = ScreenshotService.ExtractBgra32Pixels(cropped);
+            _originalCroppedPixels = pixels;
+            _workingCroppedPixels = (byte[])pixels.Clone();
+            _workingStride = stride;
+            _workingCroppedBitmap = ScreenshotService.CreateWriteableBgra32(
+                _workingCroppedPixels,
+                width,
+                height,
+                stride,
+                _screenBitmap.DpiX,
+                _screenBitmap.DpiY);
+            _mosaicUndoStack.Clear();
+            _isMosaicMode = false;
+            _isPaintingMosaic = false;
+
+            Canvas.SetLeft(imgMosaicOverlay, _currentSelectionDip.Left);
+            Canvas.SetTop(imgMosaicOverlay, _currentSelectionDip.Top);
+            imgMosaicOverlay.Width = _currentSelectionDip.Width;
+            imgMosaicOverlay.Height = _currentSelectionDip.Height;
+            imgMosaicOverlay.Source = _workingCroppedBitmap;
+            imgMosaicOverlay.Visibility = Visibility.Visible;
+            HideMosaicBrushCursor();
+            MosaicUndoStateChanged?.Invoke(false);
+        }
+
         private void RootGrid_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
+            if (_isPaintingMosaic)
+            {
+                StopMosaicPaintingIfNeeded();
+                NotifySelectionImageUpdated();
+            }
+
+            if (_isMosaicMode)
+            {
+                _isMosaicMode = false;
+                HideMosaicBrushCursor();
+                MosaicModeExited?.Invoke();
+                return;
+            }
+
             if (_isDragging)
             {
                 _isDragging = false;

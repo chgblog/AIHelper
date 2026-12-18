@@ -30,12 +30,25 @@
               Fill="#78000000"
               IsHitTestVisible="False"/>
 
-        <!-- 选区边框与尺寸标签层 -->
+        <!-- 选区马赛克图层、边框、方形画笔预览与尺寸标签层 -->
         <Canvas x:Name="overlayCanvas" IsHitTestVisible="False">
+            <Image x:Name="imgMosaicOverlay"
+                   Stretch="Fill"
+                   Visibility="Collapsed"
+                   SnapsToDevicePixels="True"
+                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+
             <Border x:Name="selectionBorder"
                     BorderBrush="#7C3AED"
                     BorderThickness="2"
                     Background="Transparent"
+                    Visibility="Collapsed"
+                    SnapsToDevicePixels="True"/>
+
+            <Border x:Name="mosaicBrushCursor"
+                    BorderBrush="#FFFFFF"
+                    BorderThickness="1.5"
+                    Background="#287C3AED"
                     Visibility="Collapsed"
                     SnapsToDevicePixels="True"/>
 
