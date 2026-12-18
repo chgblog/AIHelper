@@ -384,12 +384,14 @@ namespace AIHelper.Views
             {
                 if (_currentSelectionDip.Contains(posDip))
                 {
+                    // 必须在设置 _isPaintingMosaic 和 CaptureMouse 之前更新 _lastMosaicPx，
+                    // 因为 CaptureMouse 会同步触发 MouseMove，若此时仍保留上次坐标会导致连线误涂
+                    var startPx = DipToSelectionPixel(posDip);
                     PushMosaicUndoSnapshot();
+                    _lastMosaicPx = startPx;
                     _isPaintingMosaic = true;
                     rootGrid.CaptureMouse();
 
-                    var startPx = DipToSelectionPixel(posDip);
-                    _lastMosaicPx = startPx;
                     ApplyMosaicSegment(startPx, startPx);
                     UpdateMosaicBrushCursor(posDip);
                 }
@@ -423,6 +425,13 @@ namespace AIHelper.Views
                 UpdateMosaicBrushCursor(currentPos);
                 if (_isPaintingMosaic)
                 {
+                    if (e.LeftButton != MouseButtonState.Pressed)
+                    {
+                        StopMosaicPaintingIfNeeded();
+                        NotifySelectionImageUpdated();
+                        return;
+                    }
+
                     var currPx = DipToSelectionPixel(currentPos);
                     ApplyMosaicSegment(_lastMosaicPx, currPx);
                     _lastMosaicPx = currPx;
@@ -447,6 +456,7 @@ namespace AIHelper.Views
                 var endPos = e.GetPosition(rootGrid);
                 var endPx = DipToSelectionPixel(endPos);
                 ApplyMosaicSegment(_lastMosaicPx, endPx);
+                _lastMosaicPx = endPx;
                 StopMosaicPaintingIfNeeded();
                 UpdateMosaicBrushCursor(endPos);
                 NotifySelectionImageUpdated();
@@ -539,6 +549,15 @@ namespace AIHelper.Views
             imgMosaicOverlay.Visibility = Visibility.Visible;
             HideMosaicBrushCursor();
             MosaicUndoStateChanged?.Invoke(false);
+        }
+
+        private void RootGrid_LostMouseCapture(object sender, MouseEventArgs e)
+        {
+            if (_isPaintingMosaic)
+            {
+                _isPaintingMosaic = false;
+                NotifySelectionImageUpdated();
+            }
         }
 
         private void RootGrid_MouseRightButtonDown(object sender, MouseButtonEventArgs e)

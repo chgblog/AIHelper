@@ -17,7 +17,8 @@
           MouseLeftButtonDown="RootGrid_MouseLeftButtonDown"
           MouseMove="RootGrid_MouseMove"
           MouseLeftButtonUp="RootGrid_MouseLeftButtonUp"
-          MouseRightButtonDown="RootGrid_MouseRightButtonDown">
+          MouseRightButtonDown="RootGrid_MouseRightButtonDown"
+          LostMouseCapture="RootGrid_LostMouseCapture">
 
         <!-- 冻结的桌面背景截图 -->
         <Image x:Name="imgBackground"

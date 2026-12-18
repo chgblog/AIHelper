@@ -602,6 +602,8 @@ namespace AIHelper.Views
                 if (string.IsNullOrEmpty(brushLabelText)) brushLabelText = "画笔大小";
                 string undoText = LanguageManager.Instance["Screenshot_Mosaic_Undo"];
                 if (string.IsNullOrEmpty(undoText)) undoText = "撤销";
+                string confirmCopyText = LanguageManager.Instance["SelectionToolbar_Copy"];
+                if (string.IsNullOrEmpty(confirmCopyText)) confirmCopyText = "保存到剪贴板";
 
                 var container = new Border
                 {
@@ -702,12 +704,28 @@ namespace AIHelper.Views
                     SnapsToDevicePixels = true
                 };
 
+                var undoIcon = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M 6,4 L 2,8 L 6,12 M 2.5,8 L 10.5,8 C 12.7,8 14,9.5 14,11.3 C 14,13 12.7,14 10.8,14 L 8,14"),
+                    Stroke = Brushes.White,
+                    StrokeThickness = 1.6,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Width = 14,
+                    Height = 14,
+                    Stretch = Stretch.Uniform,
+                    SnapsToDevicePixels = true
+                };
+
                 var undoBtn = new Button
                 {
-                    Content = "↩ " + undoText,
+                    Content = undoIcon,
+                    ToolTip = undoText,
                     Style = (Style)FindResource("ToolbarButtonStyle"),
-                    FontSize = 12,
-                    Padding = new Thickness(8, 3, 8, 3),
+                    Padding = new Thickness(6, 4, 6, 4),
+                    MinWidth = 28,
+                    Height = 26,
                     IsEnabled = _canUndoMosaic
                 };
                 undoBtn.Click += (s, e) => {
@@ -722,12 +740,57 @@ namespace AIHelper.Views
                 };
                 _mosaicUndoButton = undoBtn;
 
+                var confirmCopyIcon = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M 2.5,8.5 L 6.2,12.2 L 13.5,4.2"),
+                    Stroke = new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)),
+                    StrokeThickness = 2.0,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Width = 14,
+                    Height = 14,
+                    Stretch = Stretch.Uniform,
+                    SnapsToDevicePixels = true
+                };
+
+                var confirmCopyBtn = new Button
+                {
+                    Content = confirmCopyIcon,
+                    ToolTip = confirmCopyText,
+                    Style = (Style)FindResource("ToolbarButtonStyle"),
+                    Padding = new Thickness(6, 4, 6, 4),
+                    MinWidth = 28,
+                    Height = 26
+                };
+                confirmCopyBtn.Click += (s, e) => {
+                    bool copiedScreenshot = false;
+                    try
+                    {
+                        if (_isForScreenshot && _screenshotImage != null)
+                        {
+                            ClipboardService.SetImage(_screenshotImage);
+                            copiedScreenshot = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError("SelectionToolbarWindow: Confirm copy screenshot failed.", ex);
+                    }
+                    if (copiedScreenshot)
+                    {
+                        HideImmediately();
+                        ScreenshotCopied?.Invoke();
+                    }
+                };
+
                 row.Children.Add(label);
                 row.Children.Add(previewHost);
                 row.Children.Add(slider);
                 row.Children.Add(valueText);
                 row.Children.Add(sep);
                 row.Children.Add(undoBtn);
+                row.Children.Add(confirmCopyBtn);
 
                 container.Child = row;
                 return container;
