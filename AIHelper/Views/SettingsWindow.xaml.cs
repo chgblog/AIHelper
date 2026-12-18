@@ -23,6 +23,7 @@ namespace AIHelper.Views
         private ActionItem _selectedAction;
         private readonly HotkeyCaptureHelper _panelHotkeyCapture;
         private readonly HotkeyCaptureHelper _mainWindowHotkeyCapture;
+        private readonly HotkeyCaptureHelper _screenshotHotkeyCapture;
 
         public SettingsWindow(int initialTabIndex = 0)
         {
@@ -37,10 +38,15 @@ namespace AIHelper.Views
                 txtMainWindowHotkey,
                 () => HotkeyService.FormatHotkey(_settings?.MainWindowHotkeyModifiers, _settings?.MainWindowHotkeyKey),
                 OnMainWindowHotkeyCommitted);
+            _screenshotHotkeyCapture = HotkeyCaptureHelper.Attach(
+                txtScreenshotHotkey,
+                () => HotkeyService.FormatHotkey(_settings?.ScreenshotHotkeyModifiers, _settings?.ScreenshotHotkeyKey),
+                OnScreenshotHotkeyCommitted);
             this.Closed += (s, e) =>
             {
                 _panelHotkeyCapture?.Dispose();
                 _mainWindowHotkeyCapture?.Dispose();
+                _screenshotHotkeyCapture?.Dispose();
             };
             LoadSettings();
             SelectTab(initialTabIndex);
@@ -155,9 +161,11 @@ namespace AIHelper.Views
             dgActions.ItemsSource = _settings.Actions;
             txtPanelHotkey.Text = HotkeyService.FormatHotkey(_settings.PanelHotkeyModifiers, _settings.PanelHotkeyKey);
             txtMainWindowHotkey.Text = HotkeyService.FormatHotkey(_settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey);
+            txtScreenshotHotkey.Text = HotkeyService.FormatHotkey(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey);
 
             ValidatePanelHotkeyConflict();
             ValidateMainWindowHotkeyConflict();
+            ValidateScreenshotHotkeyConflict();
 
             // Set up platform name converter for actions DataGrid
             UpdateActionPlatformColumnBinding();
@@ -702,6 +710,7 @@ namespace AIHelper.Views
                 dgActions.SelectedItem = newAction;
                 ValidatePanelHotkeyConflict();
                 ValidateMainWindowHotkeyConflict();
+                ValidateScreenshotHotkeyConflict();
             }
         }
 
@@ -741,6 +750,7 @@ namespace AIHelper.Views
                     dgActions.SelectedItem = selectedAction;
                     ValidatePanelHotkeyConflict();
                     ValidateMainWindowHotkeyConflict();
+                    ValidateScreenshotHotkeyConflict();
                 }
             }
             else
@@ -768,6 +778,7 @@ namespace AIHelper.Views
                 dgActions.ItemsSource = _settings.Actions;
                 ValidatePanelHotkeyConflict();
                 ValidateMainWindowHotkeyConflict();
+                ValidateScreenshotHotkeyConflict();
             }
         }
 
@@ -1010,6 +1021,7 @@ namespace AIHelper.Views
             _settings.PanelHotkeyKey = keyStr;
             ValidatePanelHotkeyConflict();
             ValidateMainWindowHotkeyConflict();
+            ValidateScreenshotHotkeyConflict();
         }
 
         private void OnMainWindowHotkeyCommitted(string modifiers, string keyStr)
@@ -1018,6 +1030,26 @@ namespace AIHelper.Views
             _settings.MainWindowHotkeyKey = keyStr;
             ValidateMainWindowHotkeyConflict();
             ValidatePanelHotkeyConflict();
+            ValidateScreenshotHotkeyConflict();
+        }
+
+        private void OnScreenshotHotkeyCommitted(string modifiers, string keyStr)
+        {
+            _settings.ScreenshotHotkeyModifiers = modifiers;
+            _settings.ScreenshotHotkeyKey = keyStr;
+            ValidateScreenshotHotkeyConflict();
+            ValidatePanelHotkeyConflict();
+            ValidateMainWindowHotkeyConflict();
+        }
+
+        private void BtnClearScreenshotHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            _settings.ScreenshotHotkeyModifiers = "";
+            _settings.ScreenshotHotkeyKey = "";
+            txtScreenshotHotkey.Text = LanguageManager.Instance["None"];
+            ValidateScreenshotHotkeyConflict();
+            ValidatePanelHotkeyConflict();
+            ValidateMainWindowHotkeyConflict();
         }
 
         private void ValidatePanelHotkeyConflict()
@@ -1080,6 +1112,36 @@ namespace AIHelper.Views
             tbMainWindowHotkeyConflict.Visibility = Visibility.Collapsed;
         }
 
+        private void ValidateScreenshotHotkeyConflict()
+        {
+            if (tbScreenshotHotkeyConflict == null) return;
+
+            if (string.IsNullOrWhiteSpace(_settings?.ScreenshotHotkeyKey))
+            {
+                tbScreenshotHotkeyConflict.Text = "";
+                tbScreenshotHotkeyConflict.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            var conflict = HotkeyService.CheckInternalConflict(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey, "Screenshot", null, _settings);
+            if (conflict.HasConflict)
+            {
+                tbScreenshotHotkeyConflict.Text = conflict.ErrorMessage;
+                tbScreenshotHotkeyConflict.Visibility = Visibility.Visible;
+                return;
+            }
+
+            if (!HotkeyService.Instance.TestGlobalHotkeyAvailability(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey, out string globalErr))
+            {
+                tbScreenshotHotkeyConflict.Text = globalErr ?? LanguageManager.Instance["Hotkey_Conflict_System"];
+                tbScreenshotHotkeyConflict.Visibility = Visibility.Visible;
+                return;
+            }
+
+            tbScreenshotHotkeyConflict.Text = "";
+            tbScreenshotHotkeyConflict.Visibility = Visibility.Collapsed;
+        }
+
         private List<string> CheckAllHotkeyConflicts()
         {
             var conflicts = new List<string>();
@@ -1090,6 +1152,24 @@ namespace AIHelper.Views
                 if (HotkeyService.AreHotkeysEqual(_settings.PanelHotkeyModifiers, _settings.PanelHotkeyKey, _settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey))
                 {
                     conflicts.Add($"• 【{LanguageManager.Instance["Settings_Hotkey_PanelKey"].TrimEnd(':')}】与【{LanguageManager.Instance["Settings_Hotkey_MainWindowKey"].TrimEnd(':')}】({HotkeyService.FormatHotkey(_settings.PanelHotkeyModifiers, _settings.PanelHotkeyKey)})");
+                }
+            }
+
+            // 1b. Panel vs Screenshot
+            if (!string.IsNullOrWhiteSpace(_settings.PanelHotkeyKey) && !string.IsNullOrWhiteSpace(_settings.ScreenshotHotkeyKey))
+            {
+                if (HotkeyService.AreHotkeysEqual(_settings.PanelHotkeyModifiers, _settings.PanelHotkeyKey, _settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey))
+                {
+                    conflicts.Add($"• 【{LanguageManager.Instance["Settings_Hotkey_PanelKey"].TrimEnd(':')}】与【{LanguageManager.Instance["Settings_Hotkey_ScreenshotKey"].TrimEnd(':')}】({HotkeyService.FormatHotkey(_settings.PanelHotkeyModifiers, _settings.PanelHotkeyKey)})");
+                }
+            }
+
+            // 1c. MainWindow vs Screenshot
+            if (!string.IsNullOrWhiteSpace(_settings.MainWindowHotkeyKey) && !string.IsNullOrWhiteSpace(_settings.ScreenshotHotkeyKey))
+            {
+                if (HotkeyService.AreHotkeysEqual(_settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey, _settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey))
+                {
+                    conflicts.Add($"• 【{LanguageManager.Instance["Settings_Hotkey_MainWindowKey"].TrimEnd(':')}】与【{LanguageManager.Instance["Settings_Hotkey_ScreenshotKey"].TrimEnd(':')}】({HotkeyService.FormatHotkey(_settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey)})");
                 }
             }
 
@@ -1113,6 +1193,18 @@ namespace AIHelper.Views
                     if (!string.IsNullOrWhiteSpace(action.HotkeyKey) && HotkeyService.AreHotkeysEqual(_settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey, action.HotkeyModifiers, action.HotkeyKey))
                     {
                         conflicts.Add($"• 【{LanguageManager.Instance["Settings_Hotkey_MainWindowKey"].TrimEnd(':')}】与动作【{action.Name}】({HotkeyService.FormatHotkey(action.HotkeyModifiers, action.HotkeyKey)})");
+                    }
+                }
+            }
+
+            // 3b. Screenshot vs Actions
+            if (!string.IsNullOrWhiteSpace(_settings.ScreenshotHotkeyKey) && _settings.Actions != null)
+            {
+                foreach (var action in _settings.Actions)
+                {
+                    if (!string.IsNullOrWhiteSpace(action.HotkeyKey) && HotkeyService.AreHotkeysEqual(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey, action.HotkeyModifiers, action.HotkeyKey))
+                    {
+                        conflicts.Add($"• 【{LanguageManager.Instance["Settings_Hotkey_ScreenshotKey"].TrimEnd(':')}】与动作【{action.Name}】({HotkeyService.FormatHotkey(action.HotkeyModifiers, action.HotkeyKey)})");
                     }
                 }
             }
