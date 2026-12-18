@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Windows.Shapes;
 using AIHelper.Models;
@@ -19,6 +20,10 @@ namespace AIHelper.Views
         private string _selectedText;
         private string _currentFilePath;
         private bool _isForFile;
+        private bool _isForScreenshot;
+        private BitmapSource _screenshotImage;
+        private Rect _screenshotSelectionScreenRect;
+        private bool _disableAutoHide;
         private List<ActionItem> _actions;
         private DispatcherTimer _autoHideTimer;
         private Point _currentScreenPos;
@@ -35,6 +40,10 @@ namespace AIHelper.Views
 
         public event Action<ActionItem, string> ActionRequested;
         public event Action<ActionItem, string> FileActionRequested;
+        public event Action<ActionItem, BitmapSource> ScreenshotActionRequested;
+        public event Action<BitmapSource> ScreenshotSaveRequested;
+        public event Action ScreenshotCopied;
+        public event Action ScreenshotDismissed;
 
         public SelectionToolbarWindow()
         {
@@ -62,11 +71,16 @@ namespace AIHelper.Views
         /// </summary>
         internal static List<List<string>> ComputeButtonLayout(List<ActionItem> actions, bool isExpanded, int copyMode)
         {
+            return ComputeButtonLayout(actions, isExpanded, copyMode, isForScreenshot: false);
+        }
+
+        internal static List<List<string>> ComputeButtonLayout(List<ActionItem> actions, bool isExpanded, int copyMode, bool isForScreenshot)
+        {
             var result = new List<List<string>>();
             var sortedActions = actions?.Where(a => a != null).OrderBy(a => a.SortOrder).ToList() ?? new List<ActionItem>();
             bool hasActions = sortedActions.Count > 0;
 
-            if (!hasActions && (copyMode == 0 || isExpanded))
+            if (!hasActions && !isForScreenshot && (copyMode == 0 || isExpanded))
             {
                 return result;
             }
@@ -99,6 +113,10 @@ namespace AIHelper.Views
             else
             {
                 var row = new List<string>();
+                if (isForScreenshot)
+                {
+                    row.Add("💾 保存图片");
+                }
                 if (copyMode == 1)
                 {
                     row.Add("📋 复制");
@@ -167,11 +185,12 @@ namespace AIHelper.Views
             BuildButtons();
         }
 
-        internal void SetupForTesting(List<ActionItem> actions, int copyMode = 0, bool isExpanded = false)
+        internal void SetupForTesting(List<ActionItem> actions, int copyMode = 0, bool isExpanded = false, bool isForScreenshot = false)
         {
             _actions = actions?.Where(a => a != null).OrderBy(a => a.SortOrder).ToList();
             _copyMode = copyMode;
             _isExpanded = isExpanded;
+            _isForScreenshot = isForScreenshot;
             BuildButtons();
         }
 
@@ -190,6 +209,9 @@ namespace AIHelper.Views
                 _isHiding = false;
                 ++_hideAnimationId;
                 _isForFile = false;
+                _isForScreenshot = false;
+                _screenshotImage = null;
+                _disableAutoHide = false;
                 _currentFilePath = null;
                 _selectedText = text;
                 _autoHideSeconds = autoHideSeconds > 0 ? autoHideSeconds : 3;
@@ -230,6 +252,9 @@ namespace AIHelper.Views
                 _isHiding = false;
                 ++_hideAnimationId;
                 _isForFile = true;
+                _isForScreenshot = false;
+                _screenshotImage = null;
+                _disableAutoHide = false;
                 _currentFilePath = filePath;
                 _selectedText = null;
                 _autoHideSeconds = autoHideSeconds > 0 ? autoHideSeconds : 3;
@@ -251,6 +276,66 @@ namespace AIHelper.Views
             catch (Exception ex)
             {
                 Logger.LogError("SelectionToolbarWindow: ShowForFile failed.", ex);
+            }
+        }
+
+        /// <summary>
+        /// 在截图选区下方显示工具条（最前面包含保存图片按钮，不自动隐藏）
+        /// </summary>
+        public void ShowForScreenshot(BitmapSource image, Rect selectionScreenRect, List<ActionItem> actions, int copyMode = 0)
+        {
+            try
+            {
+                if (image == null) return;
+
+                _isHiding = false;
+                ++_hideAnimationId;
+                _isForFile = false;
+                _isForScreenshot = true;
+                _screenshotImage = image;
+                _screenshotSelectionScreenRect = selectionScreenRect;
+                _disableAutoHide = true;
+                _currentFilePath = null;
+                _selectedText = null;
+                _actions = actions?.Where(a => a != null).OrderBy(a => a.SortOrder).ToList();
+                _isExpanded = false;
+                _copyMode = copyMode;
+
+                StopAutoHideTimer();
+                BuildButtons();
+                PositionWindowBelowRect(_screenshotSelectionScreenRect);
+
+                this.BeginAnimation(Window.OpacityProperty, null);
+                this.Show();
+                // 确保工具条位于全屏截图遮罩之上
+                this.Topmost = false;
+                this.Topmost = true;
+                // 首次显示后按实际渲染尺寸再对齐一次，避免首次测量偏差
+                PositionWindowBelowRect(_screenshotSelectionScreenRect);
+
+                _isToolbarVisible = true;
+                PlayShowAnimation();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("SelectionToolbarWindow: ShowForScreenshot failed.", ex);
+            }
+        }
+
+        /// <summary>
+        /// 立即隐藏工具条（无渐隐动画，适用于截图重新框选或退出）
+        /// </summary>
+        public void HideImmediately()
+        {
+            _isHiding = false;
+            _isToolbarVisible = false;
+            ++_hideAnimationId;
+            StopAutoHideTimer();
+            this.BeginAnimation(Window.OpacityProperty, null);
+            this.Opacity = 0;
+            if (this.Visibility == Visibility.Visible)
+            {
+                this.Hide();
             }
         }
 
@@ -318,7 +403,12 @@ namespace AIHelper.Views
 
         private void Window_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
+            bool wasScreenshot = _isForScreenshot;
             HideToolbar();
+            if (wasScreenshot)
+            {
+                ScreenshotDismissed?.Invoke();
+            }
             e.Handled = true;
         }
 
@@ -326,7 +416,7 @@ namespace AIHelper.Views
         {
             buttonPanel.Children.Clear();
             bool hasActions = _actions != null && _actions.Count > 0;
-            if (!hasActions && (_copyMode == 0 || _isExpanded)) return;
+            if (!hasActions && !_isForScreenshot && (_copyMode == 0 || _isExpanded)) return;
 
             StackPanel currentRow = null;
             bool isFirstInRow = true;
@@ -359,6 +449,36 @@ namespace AIHelper.Views
                 isFirstInRow = false;
             }
 
+            Button CreateSaveImageButton()
+            {
+                string saveText = LanguageManager.Instance["SelectionToolbar_SaveImage"];
+                if (string.IsNullOrEmpty(saveText)) saveText = "保存图片";
+
+                var btn = new Button
+                {
+                    Content = "💾 " + saveText,
+                    Style = (Style)FindResource("ToolbarButtonStyle")
+                };
+
+                btn.Click += (s, e) => {
+                    var img = _screenshotImage;
+                    HideImmediately();
+                    try
+                    {
+                        if (img != null)
+                        {
+                            ScreenshotSaveRequested?.Invoke(img);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError("SelectionToolbarWindow: Save image failed.", ex);
+                    }
+                };
+
+                return btn;
+            }
+
             Button CreateCopyButton()
             {
                 string copyText = LanguageManager.Instance["SelectionToolbar_Copy"];
@@ -371,9 +491,15 @@ namespace AIHelper.Views
                 };
 
                 btn.Click += (s, e) => {
+                    bool copiedScreenshot = false;
                     try
                     {
-                        if (_isForFile)
+                        if (_isForScreenshot && _screenshotImage != null)
+                        {
+                            ClipboardService.SetImage(_screenshotImage);
+                            copiedScreenshot = true;
+                        }
+                        else if (_isForFile)
                         {
                             ClipboardService.SetFileDropList(new[] { _currentFilePath });
                         }
@@ -386,7 +512,15 @@ namespace AIHelper.Views
                     {
                         Logger.LogError("SelectionToolbarWindow: Copy failed.", ex);
                     }
-                    HideToolbar();
+                    if (copiedScreenshot)
+                    {
+                        HideImmediately();
+                        ScreenshotCopied?.Invoke();
+                    }
+                    else
+                    {
+                        HideToolbar();
+                    }
                 };
 
                 return btn;
@@ -404,7 +538,14 @@ namespace AIHelper.Views
                 btn.Click += (s, e) => {
                     try
                     {
-                        if (_isForFile)
+                        if (_isForScreenshot)
+                        {
+                            var img = _screenshotImage;
+                            HideImmediately();
+                            ScreenshotActionRequested?.Invoke(action, img);
+                            return;
+                        }
+                        else if (_isForFile)
                         {
                             FileActionRequested?.Invoke(action, _currentFilePath);
                         }
@@ -415,7 +556,7 @@ namespace AIHelper.Views
                     }
                     catch (Exception ex)
                     {
-                        Logger.LogError($"SelectionToolbarWindow: Action execution failed (action={action?.Name}, isForFile={_isForFile}).", ex);
+                        Logger.LogError($"SelectionToolbarWindow: Action execution failed (action={action?.Name}, isForFile={_isForFile}, isForScreenshot={_isForScreenshot}).", ex);
                     }
                     HideToolbar();
                 };
@@ -439,9 +580,12 @@ namespace AIHelper.Views
                     {
                         _isExpanded = true;
                         BuildButtons();
-                        PositionWindow(_currentScreenPos);
-                        _autoHideTimer.Interval = TimeSpan.FromSeconds(_autoHideSeconds);
-                        StartAutoHideTimer();
+                        RepositionForCurrentMode();
+                        if (!_disableAutoHide)
+                        {
+                            _autoHideTimer.Interval = TimeSpan.FromSeconds(_autoHideSeconds);
+                            StartAutoHideTimer();
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -471,9 +615,12 @@ namespace AIHelper.Views
                     {
                         _isExpanded = false;
                         BuildButtons();
-                        PositionWindow(_currentScreenPos);
-                        _autoHideTimer.Interval = TimeSpan.FromSeconds(_autoHideSeconds);
-                        StartAutoHideTimer();
+                        RepositionForCurrentMode();
+                        if (!_disableAutoHide)
+                        {
+                            _autoHideTimer.Interval = TimeSpan.FromSeconds(_autoHideSeconds);
+                            StartAutoHideTimer();
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -523,6 +670,12 @@ namespace AIHelper.Views
             {
                 currentRow = CreateRow();
 
+                // 0. Save image at the very first position in screenshot mode
+                if (_isForScreenshot)
+                {
+                    AddButtonToRow(currentRow, CreateSaveImageButton());
+                }
+
                 // 1. Copy at first position
                 if (_copyMode == 1)
                 {
@@ -552,6 +705,52 @@ namespace AIHelper.Views
                     AddButtonToRow(currentRow, CreateCopyButton());
                 }
             }
+        }
+
+        private void RepositionForCurrentMode()
+        {
+            if (_isForScreenshot)
+            {
+                PositionWindowBelowRect(_screenshotSelectionScreenRect);
+            }
+            else
+            {
+                PositionWindow(_currentScreenPos);
+            }
+        }
+
+        private void PositionWindowBelowRect(Rect selectionScreenRectPx)
+        {
+            this.UpdateLayout();
+            this.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+            double width = this.ActualWidth > 0 ? this.ActualWidth : this.DesiredSize.Width;
+            double height = this.ActualHeight > 0 ? this.ActualHeight : this.DesiredSize.Height;
+
+            double dpiScaleX = 1.0;
+            double dpiScaleY = 1.0;
+            var source = PresentationSource.FromVisual(this);
+            if (source != null && source.CompositionTarget != null)
+            {
+                dpiScaleX = source.CompositionTarget.TransformFromDevice.M11;
+                dpiScaleY = source.CompositionTarget.TransformFromDevice.M22;
+            }
+
+            int centerX = (int)Math.Round(selectionScreenRectPx.Left + selectionScreenRectPx.Width / 2.0);
+            int bottomY = (int)Math.Round(selectionScreenRectPx.Bottom);
+            var currentScreen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(centerX, bottomY));
+            var workArea = currentScreen != null ? currentScreen.WorkingArea : System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+
+            var workAreaRect = new Rect(workArea.Left, workArea.Top, workArea.Width, workArea.Height);
+            var pos = ScreenshotService.ComputeToolbarPositionBelowRect(
+                selectionScreenRectPx,
+                new Size(width, height),
+                dpiScaleX,
+                dpiScaleY,
+                workAreaRect);
+
+            this.Left = pos.X;
+            this.Top = pos.Y;
         }
 
         private void PositionWindow(System.Windows.Point screenPos)
@@ -664,9 +863,9 @@ namespace AIHelper.Views
 
         private void Window_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
         {
+            if (_disableAutoHide) return;
             _autoHideTimer.Interval = TimeSpan.FromSeconds(_autoHideSeconds);
             StartAutoHideTimer();
         }
     }
 }
-
