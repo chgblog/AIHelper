@@ -37,6 +37,15 @@ namespace AIHelper.Views
         private const int MaxInitialActions = 5;
         private const int MaxActionsPerRowInMore = 6;
 
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
         private readonly IntPtr _hwnd;
         private volatile bool _isToolbarVisible;
         private bool _isHiding;
@@ -329,6 +338,7 @@ namespace AIHelper.Views
                 PositionWindowBelowRect(_screenshotSelectionScreenRect);
 
                 _isToolbarVisible = true;
+                EnsureAboveOverlay();
                 PlayShowAnimation();
             }
             catch (Exception ex)
@@ -345,6 +355,22 @@ namespace AIHelper.Views
             if (_isForScreenshot && image != null)
             {
                 _screenshotImage = image;
+            }
+        }
+
+        /// <summary>
+        /// 在不抢占焦点的前提下将工具条置顶到截图覆盖层之上（避免点击覆盖层打马赛克时工具条被遮挡）
+        /// </summary>
+        public void EnsureAboveOverlay()
+        {
+            if (!_isForScreenshot || !IsToolbarVisible || _hwnd == IntPtr.Zero) return;
+            try
+            {
+                SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("SelectionToolbarWindow: EnsureAboveOverlay failed.", ex);
             }
         }
 
