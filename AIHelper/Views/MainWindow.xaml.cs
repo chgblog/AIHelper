@@ -94,7 +94,8 @@ namespace AIHelper.Views
         private int _screenshotHotkeyId = -1;
         private readonly Dictionary<int, ActionItem> _hotkeyActionMap = new Dictionary<int, ActionItem>();
         private SelectionToolbarWindow _selectionToolbar;
-        private ScreenshotOverlayWindow _screenshotOverlay;
+        private readonly List<ScreenshotOverlayWindow> _screenshotOverlays = new List<ScreenshotOverlayWindow>();
+        private ScreenshotOverlayWindow _activeScreenshotOverlay;
         private SettingsWindow _currentSettingsWindow;
         private WebView2 browserWebView;
         private bool _isBrowserMode = false;
@@ -297,7 +298,7 @@ namespace AIHelper.Views
             {
                 try
                 {
-                    if (_screenshotOverlay != null && _screenshotOverlay.IsVisible) return;
+                    if (IsScreenshotOverlayVisible()) return;
                     int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
                     bool hasActions = _settings?.Actions != null && _settings.Actions.Count > 0;
                     if (hasActions || copyMode > 0)
@@ -319,7 +320,7 @@ namespace AIHelper.Views
             {
                 try
                 {
-                    if (_screenshotOverlay != null && _screenshotOverlay.IsVisible) return;
+                    if (IsScreenshotOverlayVisible()) return;
                     _selectionToolbar?.HideToolbar();
                 }
                 catch (Exception ex)
@@ -422,107 +423,152 @@ namespace AIHelper.Views
             UpdateStatus(LanguageManager.Instance["Screenshot_Status_Copied"]);
         }
 
+        private bool IsScreenshotOverlayVisible()
+        {
+            return _screenshotOverlays.Any(o => o != null && o.IsVisible);
+        }
+
         private void SelectionToolbar_ScreenshotDismissed()
         {
-            _screenshotOverlay?.ClearSelection();
+            _activeScreenshotOverlay?.ClearSelection();
         }
 
         private void SelectionToolbar_ScreenshotMosaicModeChanged(bool enabled, int brushSize)
         {
-            _screenshotOverlay?.SetMosaicMode(enabled, brushSize);
+            _activeScreenshotOverlay?.SetMosaicMode(enabled, brushSize);
         }
 
         private void SelectionToolbar_ScreenshotMosaicBrushSizeChanged(int brushSize)
         {
-            _screenshotOverlay?.SetMosaicBrushSize(brushSize);
+            _activeScreenshotOverlay?.SetMosaicBrushSize(brushSize);
         }
 
         private void SelectionToolbar_ScreenshotMosaicUndoRequested()
         {
-            _screenshotOverlay?.UndoMosaicStroke();
+            _activeScreenshotOverlay?.UndoMosaicStroke();
         }
 
         /// <summary>
-        /// 启动全屏区域截图：先隐藏可能显示的工具条，捕获全屏并打开选区覆盖层
+        /// 启动全屏区域截图：先隐藏可能显示的工具条，逐显示器捕获真实物理分辨率画面并各自打开独立覆盖层
         /// </summary>
         public async void StartScreenshotCapture()
         {
             try
             {
-                if (_screenshotOverlay != null && _screenshotOverlay.IsVisible)
+                if (IsScreenshotOverlayVisible())
                 {
-                    _screenshotOverlay.Activate();
+                    (_activeScreenshotOverlay ?? _screenshotOverlays.FirstOrDefault(o => o != null && o.IsVisible))?.Activate();
                     return;
                 }
 
                 _selectionToolbar?.HideImmediately();
                 await Task.Delay(50);
 
-                var (screenBitmap, virtualBounds) = ScreenshotService.CaptureVirtualScreen();
-                if (screenBitmap == null) return;
+                var capturedScreens = ScreenshotService.CaptureAllScreens();
+                if (capturedScreens == null || capturedScreens.Count == 0) return;
 
-                var overlay = new ScreenshotOverlayWindow(screenBitmap, virtualBounds);
-                _screenshotOverlay = overlay;
+                CloseScreenshotOverlayOnly();
 
-                overlay.SelectionCompleted += (cropped, selectionScreenPx) =>
+                var cursorPos = System.Windows.Forms.Cursor.Position;
+                ScreenshotOverlayWindow overlayToActivate = null;
+
+                foreach (var screen in capturedScreens)
                 {
-                    if (_screenshotOverlay != overlay) return;
-                    if (_selectionToolbar == null)
+                    if (screen?.Image == null) continue;
+
+                    var overlay = new ScreenshotOverlayWindow(screen.Image, screen.WindowBounds);
+                    _screenshotOverlays.Add(overlay);
+
+                    if (overlayToActivate == null && overlay.ContainsWindowPoint(cursorPos))
                     {
-                        _selectionToolbar = new SelectionToolbarWindow();
-                        _selectionToolbar.ActionRequested += SelectionToolbar_ActionRequested;
-                        _selectionToolbar.FileActionRequested += SelectionToolbar_FileActionRequested;
-                        _selectionToolbar.ScreenshotActionRequested += SelectionToolbar_ScreenshotActionRequested;
-                        _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
-                        _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
-                        _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
-                        _selectionToolbar.ScreenshotMosaicModeChanged += SelectionToolbar_ScreenshotMosaicModeChanged;
-                        _selectionToolbar.ScreenshotMosaicBrushSizeChanged += SelectionToolbar_ScreenshotMosaicBrushSizeChanged;
-                        _selectionToolbar.ScreenshotMosaicUndoRequested += SelectionToolbar_ScreenshotMosaicUndoRequested;
+                        overlayToActivate = overlay;
                     }
 
-                    int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
-                    _selectionToolbar.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
-                };
-
-                overlay.SelectionImageUpdated += updatedImage =>
-                {
-                    if (_screenshotOverlay != overlay) return;
-                    _selectionToolbar?.UpdateScreenshotImage(updatedImage);
-                };
-
-                overlay.MosaicUndoStateChanged += canUndo =>
-                {
-                    if (_screenshotOverlay != overlay) return;
-                    _selectionToolbar?.SetMosaicUndoAvailable(canUndo);
-                };
-
-                overlay.MosaicModeExited += () =>
-                {
-                    if (_screenshotOverlay != overlay) return;
-                    _selectionToolbar?.ExitMosaicModeFromOverlay();
-                };
-
-                overlay.SelectionCleared += () =>
-                {
-                    _selectionToolbar?.HideImmediately();
-                };
-
-                overlay.Cancelled += () =>
-                {
-                    _selectionToolbar?.HideImmediately();
-                };
-
-                overlay.Closed += (s, e) =>
-                {
-                    if (_screenshotOverlay == overlay)
+                    overlay.SelectionStarted += () =>
                     {
-                        _screenshotOverlay = null;
-                    }
-                    _selectionToolbar?.HideImmediately();
-                };
+                        if (!_screenshotOverlays.Contains(overlay)) return;
+                        _activeScreenshotOverlay = overlay;
+                        _selectionToolbar?.HideImmediately();
+                        foreach (var other in _screenshotOverlays)
+                        {
+                            if (other != overlay)
+                            {
+                                other.ClearSelectionSilent();
+                            }
+                        }
+                    };
 
-                overlay.Show();
+                    overlay.SelectionCompleted += (cropped, selectionScreenPx) =>
+                    {
+                        if (!_screenshotOverlays.Contains(overlay)) return;
+                        _activeScreenshotOverlay = overlay;
+                        if (_selectionToolbar == null)
+                        {
+                            _selectionToolbar = new SelectionToolbarWindow();
+                            _selectionToolbar.ActionRequested += SelectionToolbar_ActionRequested;
+                            _selectionToolbar.FileActionRequested += SelectionToolbar_FileActionRequested;
+                            _selectionToolbar.ScreenshotActionRequested += SelectionToolbar_ScreenshotActionRequested;
+                            _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
+                            _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
+                            _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
+                            _selectionToolbar.ScreenshotMosaicModeChanged += SelectionToolbar_ScreenshotMosaicModeChanged;
+                            _selectionToolbar.ScreenshotMosaicBrushSizeChanged += SelectionToolbar_ScreenshotMosaicBrushSizeChanged;
+                            _selectionToolbar.ScreenshotMosaicUndoRequested += SelectionToolbar_ScreenshotMosaicUndoRequested;
+                        }
+
+                        int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
+                        _selectionToolbar.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
+                    };
+
+                    overlay.SelectionImageUpdated += updatedImage =>
+                    {
+                        if (_activeScreenshotOverlay != overlay) return;
+                        _selectionToolbar?.UpdateScreenshotImage(updatedImage);
+                    };
+
+                    overlay.MosaicUndoStateChanged += canUndo =>
+                    {
+                        if (_activeScreenshotOverlay != overlay) return;
+                        _selectionToolbar?.SetMosaicUndoAvailable(canUndo);
+                    };
+
+                    overlay.MosaicModeExited += () =>
+                    {
+                        if (_activeScreenshotOverlay != overlay) return;
+                        _selectionToolbar?.ExitMosaicModeFromOverlay();
+                    };
+
+                    overlay.SelectionCleared += () =>
+                    {
+                        if (_activeScreenshotOverlay == overlay)
+                        {
+                            _selectionToolbar?.HideImmediately();
+                        }
+                    };
+
+                    overlay.Cancelled += () =>
+                    {
+                        _selectionToolbar?.HideImmediately();
+                        CloseScreenshotOverlayOnly();
+                    };
+
+                    overlay.Closed += (s, e) =>
+                    {
+                        _screenshotOverlays.Remove(overlay);
+                        if (_activeScreenshotOverlay == overlay)
+                        {
+                            _activeScreenshotOverlay = null;
+                        }
+                        if (_screenshotOverlays.Count == 0)
+                        {
+                            _selectionToolbar?.HideImmediately();
+                        }
+                    };
+
+                    overlay.Show();
+                }
+
+                (overlayToActivate ?? _screenshotOverlays.FirstOrDefault())?.Activate();
             }
             catch (Exception ex)
             {
@@ -533,9 +579,10 @@ namespace AIHelper.Views
 
         private void CloseScreenshotOverlayOnly()
         {
-            var overlay = _screenshotOverlay;
-            _screenshotOverlay = null;
-            if (overlay != null)
+            var overlays = _screenshotOverlays.ToList();
+            _screenshotOverlays.Clear();
+            _activeScreenshotOverlay = null;
+            foreach (var overlay in overlays)
             {
                 try
                 {
