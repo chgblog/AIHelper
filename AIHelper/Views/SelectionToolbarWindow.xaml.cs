@@ -24,6 +24,10 @@ namespace AIHelper.Views
         private BitmapSource _screenshotImage;
         private Rect _screenshotSelectionScreenRect;
         private bool _disableAutoHide;
+        private bool _isMosaicMode;
+        private int _mosaicBrushSize = ScreenshotService.DefaultMosaicBrushSize;
+        private bool _canUndoMosaic;
+        private Button _mosaicUndoButton;
         private List<ActionItem> _actions;
         private DispatcherTimer _autoHideTimer;
         private Point _currentScreenPos;
@@ -44,6 +48,9 @@ namespace AIHelper.Views
         public event Action<BitmapSource> ScreenshotSaveRequested;
         public event Action ScreenshotCopied;
         public event Action ScreenshotDismissed;
+        public event Action<bool, int> ScreenshotMosaicModeChanged;
+        public event Action<int> ScreenshotMosaicBrushSizeChanged;
+        public event Action ScreenshotMosaicUndoRequested;
 
         public SelectionToolbarWindow()
         {
@@ -115,7 +122,9 @@ namespace AIHelper.Views
                 var row = new List<string>();
                 if (isForScreenshot)
                 {
+                    row.Add("▦ 马赛克");
                     row.Add("💾 保存图片");
+                    row.Add("📝 提取文字");
                 }
                 if (copyMode == 1)
                 {
@@ -212,6 +221,8 @@ namespace AIHelper.Views
                 _isForScreenshot = false;
                 _screenshotImage = null;
                 _disableAutoHide = false;
+                _isMosaicMode = false;
+                _canUndoMosaic = false;
                 _currentFilePath = null;
                 _selectedText = text;
                 _autoHideSeconds = autoHideSeconds > 0 ? autoHideSeconds : 3;
@@ -255,6 +266,8 @@ namespace AIHelper.Views
                 _isForScreenshot = false;
                 _screenshotImage = null;
                 _disableAutoHide = false;
+                _isMosaicMode = false;
+                _canUndoMosaic = false;
                 _currentFilePath = filePath;
                 _selectedText = null;
                 _autoHideSeconds = autoHideSeconds > 0 ? autoHideSeconds : 3;
@@ -280,7 +293,7 @@ namespace AIHelper.Views
         }
 
         /// <summary>
-        /// 在截图选区下方显示工具条（最前面包含保存图片按钮，不自动隐藏）
+        /// 在截图选区下方显示工具条（最前面包含马赛克、保存图片、提取文字按钮，不自动隐藏）
         /// </summary>
         public void ShowForScreenshot(BitmapSource image, Rect selectionScreenRect, List<ActionItem> actions, int copyMode = 0)
         {
@@ -295,6 +308,8 @@ namespace AIHelper.Views
                 _screenshotImage = image;
                 _screenshotSelectionScreenRect = selectionScreenRect;
                 _disableAutoHide = true;
+                _isMosaicMode = false;
+                _canUndoMosaic = false;
                 _currentFilePath = null;
                 _selectedText = null;
                 _actions = actions?.Where(a => a != null).OrderBy(a => a.SortOrder).ToList();
@@ -323,12 +338,48 @@ namespace AIHelper.Views
         }
 
         /// <summary>
+        /// 更新当前截图图像（例如用户打马赛克或撤销后实时同步，确保后续 AI 操作/保存/复制使用最新图像）
+        /// </summary>
+        public void UpdateScreenshotImage(BitmapSource image)
+        {
+            if (_isForScreenshot && image != null)
+            {
+                _screenshotImage = image;
+            }
+        }
+
+        /// <summary>
+        /// 更新马赛克撤销按钮可用状态
+        /// </summary>
+        public void SetMosaicUndoAvailable(bool canUndo)
+        {
+            _canUndoMosaic = canUndo;
+            if (_mosaicUndoButton != null)
+            {
+                _mosaicUndoButton.IsEnabled = canUndo;
+            }
+        }
+
+        /// <summary>
+        /// 从覆盖层（如右键）退出马赛克模式时同步刷新工具条状态
+        /// </summary>
+        public void ExitMosaicModeFromOverlay()
+        {
+            if (!_isForScreenshot || !_isMosaicMode) return;
+            _isMosaicMode = false;
+            BuildButtons();
+            RepositionForCurrentMode();
+        }
+
+        /// <summary>
         /// 立即隐藏工具条（无渐隐动画，适用于截图重新框选或退出）
         /// </summary>
         public void HideImmediately()
         {
             _isHiding = false;
             _isToolbarVisible = false;
+            _isMosaicMode = false;
+            _canUndoMosaic = false;
             ++_hideAnimationId;
             StopAutoHideTimer();
             this.BeginAnimation(Window.OpacityProperty, null);
@@ -403,6 +454,16 @@ namespace AIHelper.Views
 
         private void Window_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
+            if (_isForScreenshot && _isMosaicMode)
+            {
+                _isMosaicMode = false;
+                BuildButtons();
+                RepositionForCurrentMode();
+                ScreenshotMosaicModeChanged?.Invoke(false, _mosaicBrushSize);
+                e.Handled = true;
+                return;
+            }
+
             bool wasScreenshot = _isForScreenshot;
             HideToolbar();
             if (wasScreenshot)
@@ -415,6 +476,7 @@ namespace AIHelper.Views
         private void BuildButtons()
         {
             buttonPanel.Children.Clear();
+            _mosaicUndoButton = null;
             bool hasActions = _actions != null && _actions.Count > 0;
             if (!hasActions && !_isForScreenshot && (_copyMode == 0 || _isExpanded)) return;
 
@@ -447,6 +509,202 @@ namespace AIHelper.Views
                 }
                 row.Children.Add(btn);
                 isFirstInRow = false;
+            }
+
+            Button CreateMosaicButton()
+            {
+                string mosaicText = LanguageManager.Instance["SelectionToolbar_Mosaic"];
+                if (string.IsNullOrEmpty(mosaicText)) mosaicText = "马赛克";
+
+                var btn = new Button
+                {
+                    Content = "▦ " + mosaicText,
+                    Style = (Style)FindResource(_isMosaicMode ? "ToolbarButtonActiveStyle" : "ToolbarButtonStyle")
+                };
+
+                btn.Click += (s, e) => {
+                    try
+                    {
+                        _isMosaicMode = !_isMosaicMode;
+                        BuildButtons();
+                        RepositionForCurrentMode();
+                        ScreenshotMosaicModeChanged?.Invoke(_isMosaicMode, _mosaicBrushSize);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError("SelectionToolbarWindow: Toggle mosaic mode failed.", ex);
+                    }
+                };
+
+                return btn;
+            }
+
+            Button CreateExtractTextButton()
+            {
+                string extractText = LanguageManager.Instance["SelectionToolbar_ExtractText"];
+                if (string.IsNullOrEmpty(extractText)) extractText = "提取文字";
+
+                var btn = new Button
+                {
+                    Content = "📝 " + extractText,
+                    Style = (Style)FindResource("ToolbarButtonStyle")
+                };
+
+                btn.Click += (s, e) => {
+                    try
+                    {
+                        var img = _screenshotImage;
+                        var extractAction = ScreenshotService.CreateExtractTextAction();
+                        HideImmediately();
+                        if (img != null)
+                        {
+                            ScreenshotActionRequested?.Invoke(extractAction, img);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError("SelectionToolbarWindow: Extract text failed.", ex);
+                    }
+                };
+
+                return btn;
+            }
+
+            UIElement CreateMosaicControlsRow()
+            {
+                string brushLabelText = LanguageManager.Instance["Screenshot_Mosaic_BrushSize"];
+                if (string.IsNullOrEmpty(brushLabelText)) brushLabelText = "画笔大小";
+                string undoText = LanguageManager.Instance["Screenshot_Mosaic_Undo"];
+                if (string.IsNullOrEmpty(undoText)) undoText = "撤销";
+
+                var container = new Border
+                {
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x38, 0x38, 0x54)),
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    Margin = new Thickness(2, 4, 2, 0),
+                    Padding = new Thickness(6, 5, 4, 2),
+                    SnapsToDevicePixels = true
+                };
+
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    SnapsToDevicePixels = true
+                };
+
+                var label = new TextBlock
+                {
+                    Text = brushLabelText,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xD0, 0xD0, 0xE8)),
+                    FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI, sans-serif"),
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+
+                double ComputePreviewBoxSize(int brushSize)
+                {
+                    double ratio = (double)(brushSize - ScreenshotService.MinMosaicBrushSize) /
+                                   (ScreenshotService.MaxMosaicBrushSize - ScreenshotService.MinMosaicBrushSize);
+                    return 6.0 + Math.Max(0.0, Math.Min(1.0, ratio)) * 12.0;
+                }
+
+                var previewHost = new Grid
+                {
+                    Width = 20,
+                    Height = 20,
+                    Margin = new Thickness(0, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var previewSquare = new Border
+                {
+                    Width = ComputePreviewBoxSize(_mosaicBrushSize),
+                    Height = ComputePreviewBoxSize(_mosaicBrushSize),
+                    Background = new SolidColorBrush(Color.FromRgb(0x7C, 0x3A, 0xED)),
+                    BorderBrush = Brushes.White,
+                    BorderThickness = new Thickness(1),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    SnapsToDevicePixels = true
+                };
+                previewHost.Children.Add(previewSquare);
+
+                var valueText = new TextBlock
+                {
+                    Text = $"{_mosaicBrushSize}px",
+                    Foreground = Brushes.White,
+                    FontFamily = new FontFamily("Consolas, Microsoft YaHei UI, Segoe UI, sans-serif"),
+                    FontSize = 12,
+                    Width = 34,
+                    TextAlignment = TextAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 6, 0)
+                };
+
+                var slider = new Slider
+                {
+                    Minimum = ScreenshotService.MinMosaicBrushSize,
+                    Maximum = ScreenshotService.MaxMosaicBrushSize,
+                    Value = _mosaicBrushSize,
+                    Width = 120,
+                    TickFrequency = 2,
+                    IsSnapToTickEnabled = true,
+                    IsMoveToPointEnabled = true,
+                    Focusable = false,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                slider.ValueChanged += (s, e) => {
+                    int newSize = ScreenshotService.ClampMosaicBrushSize((int)Math.Round(e.NewValue));
+                    if (newSize == _mosaicBrushSize) return;
+                    _mosaicBrushSize = newSize;
+                    valueText.Text = $"{_mosaicBrushSize}px";
+                    double boxSize = ComputePreviewBoxSize(_mosaicBrushSize);
+                    previewSquare.Width = boxSize;
+                    previewSquare.Height = boxSize;
+                    ScreenshotMosaicBrushSizeChanged?.Invoke(_mosaicBrushSize);
+                };
+
+                var sep = new Rectangle
+                {
+                    Width = 1,
+                    Height = 16,
+                    Margin = new Thickness(4, 0, 6, 0),
+                    Fill = new SolidColorBrush(Color.FromRgb(0x38, 0x38, 0x54)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    SnapsToDevicePixels = true
+                };
+
+                var undoBtn = new Button
+                {
+                    Content = "↩ " + undoText,
+                    Style = (Style)FindResource("ToolbarButtonStyle"),
+                    FontSize = 12,
+                    Padding = new Thickness(8, 3, 8, 3),
+                    IsEnabled = _canUndoMosaic
+                };
+                undoBtn.Click += (s, e) => {
+                    try
+                    {
+                        ScreenshotMosaicUndoRequested?.Invoke();
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogError("SelectionToolbarWindow: Undo mosaic failed.", ex);
+                    }
+                };
+                _mosaicUndoButton = undoBtn;
+
+                row.Children.Add(label);
+                row.Children.Add(previewHost);
+                row.Children.Add(slider);
+                row.Children.Add(valueText);
+                row.Children.Add(sep);
+                row.Children.Add(undoBtn);
+
+                container.Child = row;
+                return container;
             }
 
             Button CreateSaveImageButton()
@@ -670,10 +928,12 @@ namespace AIHelper.Views
             {
                 currentRow = CreateRow();
 
-                // 0. Save image at the very first position in screenshot mode
+                // 0. Screenshot-specific buttons: Mosaic (leftmost), Save image, Extract text
                 if (_isForScreenshot)
                 {
+                    AddButtonToRow(currentRow, CreateMosaicButton());
                     AddButtonToRow(currentRow, CreateSaveImageButton());
+                    AddButtonToRow(currentRow, CreateExtractTextButton());
                 }
 
                 // 1. Copy at first position
@@ -703,6 +963,12 @@ namespace AIHelper.Views
                 if (_copyMode == 2)
                 {
                     AddButtonToRow(currentRow, CreateCopyButton());
+                }
+
+                // 4. Mosaic brush size & undo sub-bar when mosaic mode is active
+                if (_isForScreenshot && _isMosaicMode)
+                {
+                    buttonPanel.Children.Add(CreateMosaicControlsRow());
                 }
             }
         }
