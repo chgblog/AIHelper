@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using AIHelper.Models;
 using AIHelper.Services;
 using Microsoft.Web.WebView2.Core;
@@ -90,8 +91,10 @@ namespace AIHelper.Views
         private readonly PageInjector _pageInjector = new PageInjector();
         private int _panelHotkeyId = -1;
         private int _mainWindowHotkeyId = -1;
+        private int _screenshotHotkeyId = -1;
         private readonly Dictionary<int, ActionItem> _hotkeyActionMap = new Dictionary<int, ActionItem>();
         private SelectionToolbarWindow _selectionToolbar;
+        private ScreenshotOverlayWindow _screenshotOverlay;
         private SettingsWindow _currentSettingsWindow;
         private WebView2 browserWebView;
         private bool _isBrowserMode = false;
@@ -172,6 +175,10 @@ namespace AIHelper.Views
                 _selectionToolbar = new SelectionToolbarWindow();
                 _selectionToolbar.ActionRequested += SelectionToolbar_ActionRequested;
                 _selectionToolbar.FileActionRequested += SelectionToolbar_FileActionRequested;
+                _selectionToolbar.ScreenshotActionRequested += SelectionToolbar_ScreenshotActionRequested;
+                _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
+                _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
+                _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
 
                 TextSelectionService.Instance.TextSelected += TextSelectionService_TextSelected;
                 TextSelectionService.Instance.DismissRequested += TextSelectionService_DismissRequested;
@@ -287,6 +294,7 @@ namespace AIHelper.Views
             {
                 try
                 {
+                    if (_screenshotOverlay != null && _screenshotOverlay.IsVisible) return;
                     int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
                     bool hasActions = _settings?.Actions != null && _settings.Actions.Count > 0;
                     if (hasActions || copyMode > 0)
@@ -308,6 +316,7 @@ namespace AIHelper.Views
             {
                 try
                 {
+                    if (_screenshotOverlay != null && _screenshotOverlay.IsVisible) return;
                     _selectionToolbar?.HideToolbar();
                 }
                 catch (Exception ex)
@@ -345,6 +354,156 @@ namespace AIHelper.Views
         private void SelectionToolbar_FileActionRequested(ActionItem action, string filePath)
         {
             ExecuteFileAction(action, filePath);
+        }
+
+        private async void SelectionToolbar_ScreenshotActionRequested(ActionItem action, BitmapSource screenshot)
+        {
+            try
+            {
+                CloseScreenshotOverlayOnly();
+                if (action == null || screenshot == null) return;
+
+                if (action.IsBatchImage)
+                {
+                    _ = Dispatcher.BeginInvoke(new Action(() => OpenBatchImage(action)));
+                    return;
+                }
+                if (RejectWhileBatchRunning()) return;
+
+                ClipboardService.SetImage(screenshot);
+                var snapshot = ClipboardSnapshot.FromImage();
+                var plan = HotkeyActionPlanner.Build(action.Prompt, snapshot);
+
+                ShowAndActivate();
+                var platform = GetPlatformForAction(action);
+                await EnsurePlatformAndExecuteAsync(platform, plan.PromptText, action.Name, snapshot);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError($"Error in SelectionToolbar_ScreenshotActionRequested (action={action?.Name})", ex);
+            }
+        }
+
+        private void SelectionToolbar_ScreenshotSaveRequested(BitmapSource screenshot)
+        {
+            try
+            {
+                CloseScreenshotOverlayOnly();
+                if (screenshot == null) return;
+
+                var saveDialog = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = LanguageManager.Instance["Screenshot_SaveDialogTitle"],
+                    Filter = "PNG Image (*.png)|*.png|JPEG Image (*.jpg;*.jpeg)|*.jpg;*.jpeg|BMP Image (*.bmp)|*.bmp",
+                    DefaultExt = ".png",
+                    FileName = ScreenshotService.GenerateDefaultScreenshotFileName(DateTime.Now),
+                    InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
+                };
+
+                if (saveDialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(saveDialog.FileName))
+                {
+                    ScreenshotService.SaveBitmapToFile(screenshot, saveDialog.FileName);
+                    UpdateStatus(LanguageManager.Instance.GetString("Screenshot_Status_Saved", saveDialog.FileName));
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Error saving screenshot", ex);
+                UpdateStatus(LanguageManager.Instance.GetString("Screenshot_Status_SaveFailed", ex.Message));
+            }
+        }
+
+        private void SelectionToolbar_ScreenshotCopied()
+        {
+            CloseScreenshotOverlayOnly();
+            UpdateStatus(LanguageManager.Instance["Screenshot_Status_Copied"]);
+        }
+
+        private void SelectionToolbar_ScreenshotDismissed()
+        {
+            _screenshotOverlay?.ClearSelection();
+        }
+
+        /// <summary>
+        /// 启动全屏区域截图：先隐藏可能显示的工具条，捕获全屏并打开选区覆盖层
+        /// </summary>
+        public async void StartScreenshotCapture()
+        {
+            try
+            {
+                if (_screenshotOverlay != null && _screenshotOverlay.IsVisible)
+                {
+                    _screenshotOverlay.Activate();
+                    return;
+                }
+
+                _selectionToolbar?.HideImmediately();
+                await Task.Delay(50);
+
+                var (screenBitmap, virtualBounds) = ScreenshotService.CaptureVirtualScreen();
+                if (screenBitmap == null) return;
+
+                var overlay = new ScreenshotOverlayWindow(screenBitmap, virtualBounds);
+                _screenshotOverlay = overlay;
+
+                overlay.SelectionCompleted += (cropped, selectionScreenPx) =>
+                {
+                    if (_screenshotOverlay != overlay) return;
+                    if (_selectionToolbar == null)
+                    {
+                        _selectionToolbar = new SelectionToolbarWindow();
+                        _selectionToolbar.ActionRequested += SelectionToolbar_ActionRequested;
+                        _selectionToolbar.FileActionRequested += SelectionToolbar_FileActionRequested;
+                        _selectionToolbar.ScreenshotActionRequested += SelectionToolbar_ScreenshotActionRequested;
+                        _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
+                        _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
+                        _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
+                    }
+
+                    int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
+                    _selectionToolbar.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
+                };
+
+                overlay.SelectionCleared += () =>
+                {
+                    _selectionToolbar?.HideImmediately();
+                };
+
+                overlay.Cancelled += () =>
+                {
+                    _selectionToolbar?.HideImmediately();
+                };
+
+                overlay.Closed += (s, e) =>
+                {
+                    if (_screenshotOverlay == overlay)
+                    {
+                        _screenshotOverlay = null;
+                    }
+                    _selectionToolbar?.HideImmediately();
+                };
+
+                overlay.Show();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Error in StartScreenshotCapture", ex);
+                UpdateStatus(LanguageManager.Instance.GetString("Screenshot_Status_CaptureFailed", ex.Message));
+            }
+        }
+
+        private void CloseScreenshotOverlayOnly()
+        {
+            var overlay = _screenshotOverlay;
+            _screenshotOverlay = null;
+            if (overlay != null)
+            {
+                try
+                {
+                    overlay.Close();
+                }
+                catch { }
+            }
         }
 
         /// <summary>
@@ -402,6 +561,10 @@ namespace AIHelper.Views
                         _selectionToolbar = new SelectionToolbarWindow();
                         _selectionToolbar.ActionRequested += SelectionToolbar_ActionRequested;
                         _selectionToolbar.FileActionRequested += SelectionToolbar_FileActionRequested;
+                        _selectionToolbar.ScreenshotActionRequested += SelectionToolbar_ScreenshotActionRequested;
+                        _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
+                        _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
+                        _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
                     }
 
                     int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
@@ -423,6 +586,7 @@ namespace AIHelper.Views
             _hotkeyActionMap.Clear();
             _panelHotkeyId = -1;
             _mainWindowHotkeyId = -1;
+            _screenshotHotkeyId = -1;
 
             var failedHotkeys = new List<string>();
 
@@ -449,6 +613,19 @@ namespace AIHelper.Views
                     string formatted = HotkeyService.FormatHotkey(_settings.MainWindowHotkeyModifiers, _settings.MainWindowHotkeyKey);
                     failedHotkeys.Add($"{name} ({formatted})");
                     Logger.LogError($"Failed to register main window hotkey: {_settings.MainWindowHotkeyModifiers}+{_settings.MainWindowHotkeyKey}");
+                }
+            }
+
+            // Register Screenshot Hotkey (区域截图)
+            if (!string.IsNullOrEmpty(_settings?.ScreenshotHotkeyKey))
+            {
+                _screenshotHotkeyId = HotkeyService.Instance.RegisterHotkey(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey);
+                if (_screenshotHotkeyId < 0)
+                {
+                    string name = LanguageManager.Instance["Settings_Hotkey_ScreenshotKey"].TrimEnd(':');
+                    string formatted = HotkeyService.FormatHotkey(_settings.ScreenshotHotkeyModifiers, _settings.ScreenshotHotkeyKey);
+                    failedHotkeys.Add($"{name} ({formatted})");
+                    Logger.LogError($"Failed to register screenshot hotkey: {_settings.ScreenshotHotkeyModifiers}+{_settings.ScreenshotHotkeyKey}");
                 }
             }
 
@@ -585,6 +762,10 @@ namespace AIHelper.Views
             else if (id == _mainWindowHotkeyId)
             {
                 ToggleMainWindow();
+            }
+            else if (id == _screenshotHotkeyId)
+            {
+                StartScreenshotCapture();
             }
             else if (_hotkeyActionMap.TryGetValue(id, out var action))
             {
@@ -2060,6 +2241,7 @@ namespace AIHelper.Views
             // 静态事件会持有窗口引用，窗口可能被重建，必须解绑
             UpdateCheckService.UpdateAvailable -= UpdateCheckService_UpdateAvailable;
             LanguageManager.Instance.LanguageChanged -= LanguageManager_LanguageChanged;
+            CloseScreenshotOverlayOnly();
             CloseAllTabSessions();
             DestroyBrowserWebView();
             base.OnClosed(e);
