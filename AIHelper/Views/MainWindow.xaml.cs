@@ -520,10 +520,31 @@ namespace AIHelper.Views
                         _selectionToolbar.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
                     };
 
+                    overlay.Activated += (s, e) =>
+                    {
+                        if (_activeScreenshotOverlay == overlay && _selectionToolbar != null && _selectionToolbar.IsToolbarVisible)
+                        {
+                            Dispatcher.BeginInvoke(
+                                new Action(() => _selectionToolbar?.EnsureAboveOverlay()),
+                                System.Windows.Threading.DispatcherPriority.Input);
+                        }
+                    };
+
+                    overlay.PreviewMouseDown += (s, e) =>
+                    {
+                        if (_activeScreenshotOverlay == overlay && _selectionToolbar != null && _selectionToolbar.IsToolbarVisible)
+                        {
+                            Dispatcher.BeginInvoke(
+                                new Action(() => _selectionToolbar?.EnsureAboveOverlay()),
+                                System.Windows.Threading.DispatcherPriority.Input);
+                        }
+                    };
+
                     overlay.SelectionImageUpdated += updatedImage =>
                     {
                         if (_activeScreenshotOverlay != overlay) return;
                         _selectionToolbar?.UpdateScreenshotImage(updatedImage);
+                        _selectionToolbar?.EnsureAboveOverlay();
                     };
 
                     overlay.MosaicUndoStateChanged += canUndo =>
