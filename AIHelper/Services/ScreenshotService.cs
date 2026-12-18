@@ -25,9 +25,249 @@ namespace AIHelper.Services
         public const int MaxMosaicBrushSize = 80;
         public const int DefaultMosaicBrushSize = 24;
 
+        private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+        private const int SRCCOPY = 0x00CC0020;
+        private const int CAPTUREBLT = 0x40000000;
+
+        private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+
+            public Rectangle ToRectangle() => Rectangle.FromLTRB(Left, Top, Right, Bottom);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MONITORINFOEX
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szDevice;
+        }
+
+        public sealed class CapturedScreenInfo
+        {
+            public string DeviceName { get; set; }
+            public BitmapSource Image { get; set; }
+            /// <summary>
+            /// 在进程当前 DPI 上下文下的显示器边界（用于覆盖层与工具条定位）
+            /// </summary>
+            public Rectangle WindowBounds { get; set; }
+            /// <summary>
+            /// 在 Per-Monitor V2 下的真实物理像素边界（用于 BitBlt 1:1 抓图）
+            /// </summary>
+            public Rectangle PhysicalBoundsPx { get; set; }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int nWidth, int nHeight);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BitBlt(
+            IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight,
+            IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
+
         [DllImport("gdi32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DeleteObject(IntPtr hObject);
+
+        private static List<(string DeviceName, Rectangle Bounds)> EnumerateMonitorsInCurrentContext()
+        {
+            var monitors = new List<(string DeviceName, Rectangle Bounds)>();
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData) =>
+            {
+                var info = new MONITORINFOEX { cbSize = Marshal.SizeOf(typeof(MONITORINFOEX)) };
+                if (GetMonitorInfo(hMonitor, ref info))
+                {
+                    monitors.Add((info.szDevice ?? string.Empty, info.rcMonitor.ToRectangle()));
+                }
+                else
+                {
+                    monitors.Add((string.Empty, lprcMonitor.ToRectangle()));
+                }
+                return true;
+            }, IntPtr.Zero);
+            return monitors;
+        }
+
+        private static BitmapSource CaptureRegionWithBitBlt(Rectangle bounds)
+        {
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                return null;
+            }
+
+            IntPtr hdcScreen = IntPtr.Zero;
+            IntPtr hdcMem = IntPtr.Zero;
+            IntPtr hBitmap = IntPtr.Zero;
+            IntPtr hOld = IntPtr.Zero;
+
+            try
+            {
+                hdcScreen = GetDC(IntPtr.Zero);
+                if (hdcScreen == IntPtr.Zero) return null;
+
+                hdcMem = CreateCompatibleDC(hdcScreen);
+                if (hdcMem == IntPtr.Zero) return null;
+
+                hBitmap = CreateCompatibleBitmap(hdcScreen, bounds.Width, bounds.Height);
+                if (hBitmap == IntPtr.Zero) return null;
+
+                hOld = SelectObject(hdcMem, hBitmap);
+                BitBlt(hdcMem, 0, 0, bounds.Width, bounds.Height, hdcScreen, bounds.Left, bounds.Top, SRCCOPY | CAPTUREBLT);
+                SelectObject(hdcMem, hOld);
+                hOld = IntPtr.Zero;
+
+                var source = Imaging.CreateBitmapSourceFromHBitmap(
+                    hBitmap,
+                    IntPtr.Zero,
+                    Int32Rect.Empty,
+                    BitmapSizeOptions.FromEmptyOptions());
+                source.Freeze();
+                return source;
+            }
+            finally
+            {
+                if (hOld != IntPtr.Zero && hdcMem != IntPtr.Zero)
+                {
+                    SelectObject(hdcMem, hOld);
+                }
+                if (hBitmap != IntPtr.Zero)
+                {
+                    DeleteObject(hBitmap);
+                }
+                if (hdcMem != IntPtr.Zero)
+                {
+                    DeleteDC(hdcMem);
+                }
+                if (hdcScreen != IntPtr.Zero)
+                {
+                    ReleaseDC(IntPtr.Zero, hdcScreen);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 逐显示器捕获各自真实物理分辨率画面（规避多显示器不同分辨率/DPI 下的缩放放大与裁切问题）
+        /// </summary>
+        public static List<CapturedScreenInfo> CaptureAllScreens()
+        {
+            var result = new List<CapturedScreenInfo>();
+            var windowMonitors = EnumerateMonitorsInCurrentContext();
+            if (windowMonitors.Count == 0)
+            {
+                var (fallbackImg, fallbackBounds) = CaptureVirtualScreen();
+                if (fallbackImg != null)
+                {
+                    result.Add(new CapturedScreenInfo
+                    {
+                        DeviceName = string.Empty,
+                        Image = fallbackImg,
+                        WindowBounds = fallbackBounds,
+                        PhysicalBoundsPx = fallbackBounds
+                    });
+                }
+                return result;
+            }
+
+            IntPtr prevDpiContext = IntPtr.Zero;
+            bool switchedDpiContext = false;
+            try
+            {
+                try
+                {
+                    prevDpiContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                    switchedDpiContext = prevDpiContext != IntPtr.Zero;
+                }
+                catch (EntryPointNotFoundException) { }
+                catch (DllNotFoundException) { }
+
+                var physicalMonitors = EnumerateMonitorsInCurrentContext();
+                var physicalByDevice = new Dictionary<string, Rectangle>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pm in physicalMonitors)
+                {
+                    if (!string.IsNullOrEmpty(pm.DeviceName) && !physicalByDevice.ContainsKey(pm.DeviceName))
+                    {
+                        physicalByDevice[pm.DeviceName] = pm.Bounds;
+                    }
+                }
+
+                for (int i = 0; i < windowMonitors.Count; i++)
+                {
+                    var wm = windowMonitors[i];
+                    Rectangle physBounds = wm.Bounds;
+                    if (!string.IsNullOrEmpty(wm.DeviceName) && physicalByDevice.TryGetValue(wm.DeviceName, out var matched))
+                    {
+                        physBounds = matched;
+                    }
+                    else if (i < physicalMonitors.Count)
+                    {
+                        physBounds = physicalMonitors[i].Bounds;
+                    }
+
+                    var img = CaptureRegionWithBitBlt(physBounds);
+                    if (img != null)
+                    {
+                        result.Add(new CapturedScreenInfo
+                        {
+                            DeviceName = wm.DeviceName,
+                            Image = img,
+                            WindowBounds = wm.Bounds,
+                            PhysicalBoundsPx = physBounds
+                        });
+                    }
+                }
+            }
+            finally
+            {
+                if (switchedDpiContext && prevDpiContext != IntPtr.Zero)
+                {
+                    try
+                    {
+                        SetThreadDpiAwarenessContext(prevDpiContext);
+                    }
+                    catch { }
+                }
+            }
+
+            return result;
+        }
 
         /// <summary>
         /// 捕获完整虚拟桌面（多显示器）的物理像素截图

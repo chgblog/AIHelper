@@ -23,7 +23,7 @@
         <Image x:Name="imgBackground"
                Stretch="Fill"
                SnapsToDevicePixels="True"
-               RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+               RenderOptions.BitmapScalingMode="HighQuality"/>
 
         <!-- 半透明遮罩（选区区域镂空保持原亮度） -->
         <Path x:Name="maskPath"

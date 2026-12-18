@@ -48,7 +48,12 @@ namespace AIHelper.Views
         private System.Windows.Point _lastMosaicPx;
 
         /// <summary>
-        /// 选区完成后触发，传入裁剪后的 BitmapSource 与选区在屏幕物理像素中的矩形
+        /// 用户开始新的框选时触发，用于清理其他显示器的选区并隐藏工具条
+        /// </summary>
+        public event Action SelectionStarted;
+
+        /// <summary>
+        /// 选区完成后触发，传入裁剪后的 BitmapSource 与选区在屏幕坐标中的矩形
         /// </summary>
         public event Action<BitmapSource, Rect> SelectionCompleted;
 
@@ -186,7 +191,12 @@ namespace AIHelper.Views
             NotifySelectionImageUpdated();
         }
 
-        public void ClearSelection()
+        public bool ContainsWindowPoint(System.Drawing.Point pt)
+        {
+            return _virtualBoundsPx.Contains(pt);
+        }
+
+        public void ClearSelectionSilent()
         {
             _isDragging = false;
             _hasSelection = false;
@@ -197,6 +207,11 @@ namespace AIHelper.Views
             sizeBadge.Visibility = Visibility.Collapsed;
             hintBanner.Visibility = Visibility.Visible;
             UpdateMaskGeometry();
+        }
+
+        public void ClearSelection()
+        {
+            ClearSelectionSilent();
             SelectionCleared?.Invoke();
         }
 
@@ -388,6 +403,7 @@ namespace AIHelper.Views
                 SelectionCleared?.Invoke();
             }
 
+            SelectionStarted?.Invoke();
             _isDragging = true;
             _hasSelection = false;
             _dragStartDip = posDip;
@@ -481,11 +497,18 @@ namespace AIHelper.Views
 
             InitializeMosaicLayer(cropped);
 
+            var windowCropRect = ScreenshotService.ComputePhysicalCropRect(
+                _currentSelectionDip,
+                rootGrid.ActualWidth,
+                rootGrid.ActualHeight,
+                _virtualBoundsPx.Width,
+                _virtualBoundsPx.Height);
+
             var selectionScreenPx = new Rect(
-                _virtualBoundsPx.Left + cropRect.X,
-                _virtualBoundsPx.Top + cropRect.Y,
-                cropRect.Width,
-                cropRect.Height);
+                _virtualBoundsPx.Left + windowCropRect.X,
+                _virtualBoundsPx.Top + windowCropRect.Y,
+                windowCropRect.Width,
+                windowCropRect.Height);
 
             SelectionCompleted?.Invoke(cropped, selectionScreenPx);
             e.Handled = true;
