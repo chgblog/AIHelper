@@ -24,6 +24,16 @@ namespace AIHelper.Models
         public string MainWindowHotkeyKey { get; set; } = "Space";
 
         /// <summary>
+        /// 截图快捷键修饰键（默认 Ctrl+Alt）
+        /// </summary>
+        public string ScreenshotHotkeyModifiers { get; set; } = "Ctrl+Alt";
+
+        /// <summary>
+        /// 截图快捷键主键（默认 A）
+        /// </summary>
+        public string ScreenshotHotkeyKey { get; set; } = "A";
+
+        /// <summary>
         /// 当前配置架构与程序版本号
         /// </summary>
         public const string CurrentConfigVersion = "0.8.7";

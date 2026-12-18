@@ -15,6 +15,7 @@ namespace AIHelper.Services
         None,
         Panel,
         MainWindow,
+        Screenshot,
         Action,
         System
     }
@@ -228,11 +229,11 @@ namespace AIHelper.Services
         }
 
         /// <summary>
-        /// Checks for internal application hotkey conflicts against Panel, MainWindow, and Actions
+        /// Checks for internal application hotkey conflicts against Panel, MainWindow, Screenshot, and Actions
         /// </summary>
         /// <param name="modifiers">Modifiers string</param>
         /// <param name="key">Key string</param>
-        /// <param name="currentSource">Source being tested: "Panel", "MainWindow", or "Action"</param>
+        /// <param name="currentSource">Source being tested: "Panel", "MainWindow", "Screenshot", or "Action"</param>
         /// <param name="excludeActionId">Action ID to exclude if editing an existing action</param>
         /// <param name="settings">AppSettings containing current configuration</param>
         public static HotkeyConflictInfo CheckInternalConflict(string modifiers, string key, string currentSource, string excludeActionId, AppSettings settings)
@@ -258,7 +259,16 @@ namespace AIHelper.Services
                 return result;
             }
 
-            // 3. Check against Actions
+            // 3. Check against Screenshot Hotkey
+            if (currentSource != "Screenshot" && AreHotkeysEqual(modifiers, key, settings.ScreenshotHotkeyModifiers, settings.ScreenshotHotkeyKey))
+            {
+                result.Source = HotkeyConflictSource.Screenshot;
+                result.ConflictTargetName = LanguageManager.Instance["Settings_Hotkey_ScreenshotKey"].TrimEnd(':');
+                result.ErrorMessage = LanguageManager.Instance["Hotkey_Conflict_Screenshot"];
+                return result;
+            }
+
+            // 4. Check against Actions
             if (settings.Actions != null)
             {
                 foreach (var action in settings.Actions)

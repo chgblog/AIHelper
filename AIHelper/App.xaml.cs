@@ -227,6 +227,7 @@ namespace AIHelper
         }
 
         private System.Windows.Forms.ToolStripMenuItem _showItem;
+        private System.Windows.Forms.ToolStripMenuItem _screenshotItem;
         private System.Windows.Forms.ToolStripMenuItem _settingsItem;
         private System.Windows.Forms.ToolStripMenuItem _selectionToolbarItem;
         private System.Windows.Forms.ToolStripMenuItem _exitItem;
@@ -267,6 +268,10 @@ namespace AIHelper
             _showItem = new System.Windows.Forms.ToolStripMenuItem();
             _showItem.Click += (s, e) => MainWindowInstance.ShowAndActivate();
             contextMenu.Items.Add(_showItem);
+
+            _screenshotItem = new System.Windows.Forms.ToolStripMenuItem();
+            _screenshotItem.Click += (s, e) => MainWindowInstance.StartScreenshotCapture();
+            contextMenu.Items.Add(_screenshotItem);
 
             _settingsItem = new System.Windows.Forms.ToolStripMenuItem();
             _settingsItem.Click += (s, e) => MainWindowInstance.ShowSettings();
@@ -317,6 +322,7 @@ namespace AIHelper
         {
             var settings = SettingsService.Instance.Load();
             if (_showItem != null) _showItem.Text = LanguageManager.Instance["Tray_Show"];
+            if (_screenshotItem != null) _screenshotItem.Text = LanguageManager.Instance["Tray_Screenshot"];
             if (_settingsItem != null) _settingsItem.Text = LanguageManager.Instance["Tray_Settings"];
             if (_selectionToolbarItem != null)
             {
@@ -361,4 +367,3 @@ namespace AIHelper
         }
     }
 }
-

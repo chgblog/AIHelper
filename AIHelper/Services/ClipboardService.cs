@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using System.Windows.Media.Imaging;
 
 namespace AIHelper.Services
 {
@@ -190,6 +191,43 @@ namespace AIHelper.Services
                 catch (Exception ex)
                 {
                     System.Diagnostics.Debug.WriteLine($"Error setting clipboard file drop list: {ex.Message}");
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Sets an image to clipboard with retry mechanism
+        /// </summary>
+        public static bool SetImage(BitmapSource image)
+        {
+            if (image == null) return false;
+
+            int maxRetries = 5;
+            int delayMs = 50;
+
+            for (int i = 0; i < maxRetries; i++)
+            {
+                try
+                {
+                    var dataObject = new DataObject();
+                    dataObject.SetImage(image);
+                    Clipboard.SetDataObject(dataObject, true);
+                    return true;
+                }
+                catch (COMException)
+                {
+                    if (i == maxRetries - 1)
+                    {
+                        System.Diagnostics.Debug.WriteLine("Failed to set clipboard image after max retries.");
+                        return false;
+                    }
+                    Thread.Sleep(delayMs);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Error setting clipboard image: {ex.Message}");
                     return false;
                 }
             }
