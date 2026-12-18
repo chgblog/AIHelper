@@ -179,6 +179,9 @@ namespace AIHelper.Views
                 _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
                 _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
                 _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
+                _selectionToolbar.ScreenshotMosaicModeChanged += SelectionToolbar_ScreenshotMosaicModeChanged;
+                _selectionToolbar.ScreenshotMosaicBrushSizeChanged += SelectionToolbar_ScreenshotMosaicBrushSizeChanged;
+                _selectionToolbar.ScreenshotMosaicUndoRequested += SelectionToolbar_ScreenshotMosaicUndoRequested;
 
                 TextSelectionService.Instance.TextSelected += TextSelectionService_TextSelected;
                 TextSelectionService.Instance.DismissRequested += TextSelectionService_DismissRequested;
@@ -424,6 +427,21 @@ namespace AIHelper.Views
             _screenshotOverlay?.ClearSelection();
         }
 
+        private void SelectionToolbar_ScreenshotMosaicModeChanged(bool enabled, int brushSize)
+        {
+            _screenshotOverlay?.SetMosaicMode(enabled, brushSize);
+        }
+
+        private void SelectionToolbar_ScreenshotMosaicBrushSizeChanged(int brushSize)
+        {
+            _screenshotOverlay?.SetMosaicBrushSize(brushSize);
+        }
+
+        private void SelectionToolbar_ScreenshotMosaicUndoRequested()
+        {
+            _screenshotOverlay?.UndoMosaicStroke();
+        }
+
         /// <summary>
         /// 启动全屏区域截图：先隐藏可能显示的工具条，捕获全屏并打开选区覆盖层
         /// </summary>
@@ -458,10 +476,31 @@ namespace AIHelper.Views
                         _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
                         _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
                         _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
+                        _selectionToolbar.ScreenshotMosaicModeChanged += SelectionToolbar_ScreenshotMosaicModeChanged;
+                        _selectionToolbar.ScreenshotMosaicBrushSizeChanged += SelectionToolbar_ScreenshotMosaicBrushSizeChanged;
+                        _selectionToolbar.ScreenshotMosaicUndoRequested += SelectionToolbar_ScreenshotMosaicUndoRequested;
                     }
 
                     int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
                     _selectionToolbar.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
+                };
+
+                overlay.SelectionImageUpdated += updatedImage =>
+                {
+                    if (_screenshotOverlay != overlay) return;
+                    _selectionToolbar?.UpdateScreenshotImage(updatedImage);
+                };
+
+                overlay.MosaicUndoStateChanged += canUndo =>
+                {
+                    if (_screenshotOverlay != overlay) return;
+                    _selectionToolbar?.SetMosaicUndoAvailable(canUndo);
+                };
+
+                overlay.MosaicModeExited += () =>
+                {
+                    if (_screenshotOverlay != overlay) return;
+                    _selectionToolbar?.ExitMosaicModeFromOverlay();
                 };
 
                 overlay.SelectionCleared += () =>
@@ -565,6 +604,9 @@ namespace AIHelper.Views
                         _selectionToolbar.ScreenshotSaveRequested += SelectionToolbar_ScreenshotSaveRequested;
                         _selectionToolbar.ScreenshotCopied += SelectionToolbar_ScreenshotCopied;
                         _selectionToolbar.ScreenshotDismissed += SelectionToolbar_ScreenshotDismissed;
+                        _selectionToolbar.ScreenshotMosaicModeChanged += SelectionToolbar_ScreenshotMosaicModeChanged;
+                        _selectionToolbar.ScreenshotMosaicBrushSizeChanged += SelectionToolbar_ScreenshotMosaicBrushSizeChanged;
+                        _selectionToolbar.ScreenshotMosaicUndoRequested += SelectionToolbar_ScreenshotMosaicUndoRequested;
                     }
 
                     int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
