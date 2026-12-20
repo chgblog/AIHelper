@@ -40,16 +40,25 @@
                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
 
             <Border x:Name="selectionBorder"
-                    BorderBrush="#7C3AED"
+                    BorderBrush="#38BDF8"
                     BorderThickness="2"
                     Background="Transparent"
                     Visibility="Collapsed"
                     SnapsToDevicePixels="True"/>
 
+            <Rectangle x:Name="handleTopLeft" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleTop" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleTopRight" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleRight" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleBottomRight" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleBottom" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleBottomLeft" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+            <Rectangle x:Name="handleLeft" Width="7" Height="7" Fill="#38BDF8" Stroke="#FFFFFF" StrokeThickness="1" Visibility="Collapsed" SnapsToDevicePixels="True"/>
+
             <Border x:Name="mosaicBrushCursor"
                     BorderBrush="#FFFFFF"
                     BorderThickness="1.5"
-                    Background="#287C3AED"
+                    Background="#2838BDF8"
                     Visibility="Collapsed"
                     SnapsToDevicePixels="True"/>
 

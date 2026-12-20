@@ -34,6 +34,7 @@ namespace AIHelper.Tests
             Run("text selection service allows self window selection and ignores toolbar clicks", TestTextSelectionServiceSelfWindowAndToolbarClick);
             Run("selection toolbar more expansion exclusion back button and multi-line layout", TestSelectionToolbarMoreExpansionAndMultiLineLayout);
             Run("selection toolbar window interactive more and back toggle", TestSelectionToolbarWindowInteractiveMoreAndBack);
+            Run("selection toolbar icon-only tooltip and screenshot copy button", TestSelectionToolbarIconOnlyTooltipAndScreenshotCopy);
             Run("quick action start new chat settings and language keys", TestQuickActionStartNewChatSettingsAndLanguage);
             Run("simulate visit settings and language keys", TestSimulateVisitSettingsAndLanguage);
             Run("auto visit config, history and matching tests", TestAutoVisitFeatures);
@@ -55,6 +56,7 @@ namespace AIHelper.Tests
             Run("window size persistence and migration", TestWindowSizePersistenceAndMigration);
             Run("ai tab lifecycle policy, settings defaults and language keys", TestAiTabLifecycleAndSettings);
             Run("hotkey capture live preview, commit, revert and IME disabled", TestHotkeyCaptureStateAndImeDisabled);
+            Run("screenshot selection hit test, resize handles and keyboard move", TestScreenshotSelectionResizeAndMove);
 
             Console.WriteLine("All tests passed.");
             return 0;
@@ -556,7 +558,7 @@ namespace AIHelper.Tests
             var layoutDefault3 = AIHelper.Views.SelectionToolbarWindow.ComputeButtonLayout(actions3, isExpanded: false, copyMode: 1);
             AssertEquals("1", layoutDefault3.Count.ToString(), "default <= 5 actions should be 1 row");
             AssertEquals("4", layoutDefault3[0].Count.ToString(), "row should have 4 items (copy + 3 actions)");
-            AssertEquals("📋 复制", layoutDefault3[0][0], "first item should be copy when copyMode=1");
+            AssertEquals("📋", layoutDefault3[0][0], "first item should be copy icon when copyMode=1");
             AssertEquals("操作1", layoutDefault3[0][1], "second item should be action 1");
 
             // 2. 默认状态，超过5项，显示前5项与“更多 ▾”
@@ -567,28 +569,28 @@ namespace AIHelper.Tests
             AssertEquals("操作1", layoutDefault8[0][0], "first item should be action 1");
             AssertEquals("操作5", layoutDefault8[0][4], "fifth item should be action 5");
             AssertEquals("更多 ▾", layoutDefault8[0][5], "sixth item should be More");
-            AssertEquals("📋 复制", layoutDefault8[0][6], "seventh item should be copy at last position");
+            AssertEquals("📋", layoutDefault8[0][6], "seventh item should be copy icon at last position");
 
             // 3. 点击“更多”展开：排除复制，排除前5项，第一项加返回
             // 剩余项 = 8 - 5 = 3 项 (<= 6)，应保持单行
             var layoutExpanded8 = AIHelper.Views.SelectionToolbarWindow.ComputeButtonLayout(actions8, isExpanded: true, copyMode: 2);
             AssertEquals("1", layoutExpanded8.Count.ToString(), "expanded with 3 remaining actions should be 1 row");
             AssertEquals("4", layoutExpanded8[0].Count.ToString(), "row should have 4 items (Back + 3 remaining actions)");
-            AssertEquals("◀ 返回", layoutExpanded8[0][0], "first item must be Back button");
+            AssertEquals("◀", layoutExpanded8[0][0], "first item must be Back icon button");
             AssertEquals("操作6", layoutExpanded8[0][1], "first remaining action should be action 6 (first 5 excluded)");
             AssertEquals("操作7", layoutExpanded8[0][2], "second remaining action should be action 7");
             AssertEquals("操作8", layoutExpanded8[0][3], "third remaining action should be action 8");
-            AssertFalse(layoutExpanded8[0].Contains("📋 复制"), "copy button must be excluded in expanded view");
+            AssertFalse(layoutExpanded8[0].Contains("📋"), "copy button must be excluded in expanded view");
 
             // 4. 点击“更多”展开：剩余项恰好为 6 项 (总共 11 项，11 - 5 = 6)，未超过 6 项，应保持单行
             var actions11 = CreateActions(11);
             var layoutExpanded11 = AIHelper.Views.SelectionToolbarWindow.ComputeButtonLayout(actions11, isExpanded: true, copyMode: 1);
             AssertEquals("1", layoutExpanded11.Count.ToString(), "expanded with 6 remaining actions should still be 1 row");
             AssertEquals("7", layoutExpanded11[0].Count.ToString(), "row should have 7 items (Back + 6 remaining actions)");
-            AssertEquals("◀ 返回", layoutExpanded11[0][0], "first item must be Back button");
+            AssertEquals("◀", layoutExpanded11[0][0], "first item must be Back icon button");
             AssertEquals("操作6", layoutExpanded11[0][1], "second item action 6");
             AssertEquals("操作11", layoutExpanded11[0][6], "seventh item action 11");
-            AssertFalse(layoutExpanded11[0].Contains("📋 复制"), "copy button must be excluded in expanded view");
+            AssertFalse(layoutExpanded11[0].Contains("📋"), "copy button must be excluded in expanded view");
 
             // 5. 点击“更多”展开：剩余项超过 6 项 (总共 12 项，剩余 7 项 > 6)，触发多行显示！
             // 行1: 返回 + 前6项剩余操作 (操作6~操作11)
@@ -597,12 +599,12 @@ namespace AIHelper.Tests
             var layoutExpanded12 = AIHelper.Views.SelectionToolbarWindow.ComputeButtonLayout(actions12, isExpanded: true, copyMode: 1);
             AssertEquals("2", layoutExpanded12.Count.ToString(), "expanded with 7 remaining actions must be 2 rows");
             AssertEquals("7", layoutExpanded12[0].Count.ToString(), "row 1 should have 7 items (Back + 6 actions)");
-            AssertEquals("◀ 返回", layoutExpanded12[0][0], "row 1 first item is Back");
+            AssertEquals("◀", layoutExpanded12[0][0], "row 1 first item is Back icon");
             AssertEquals("操作6", layoutExpanded12[0][1], "row 1 has action 6");
             AssertEquals("操作11", layoutExpanded12[0][6], "row 1 has action 11");
             AssertEquals("1", layoutExpanded12[1].Count.ToString(), "row 2 should have 1 item (action 12)");
             AssertEquals("操作12", layoutExpanded12[1][0], "row 2 first item is action 12");
-            AssertFalse(layoutExpanded12[0].Contains("📋 复制") || layoutExpanded12[1].Contains("📋 复制"), "copy button must be excluded in all rows");
+            AssertFalse(layoutExpanded12[0].Contains("📋") || layoutExpanded12[1].Contains("📋"), "copy button must be excluded in all rows");
 
             // 6. 点击“更多”展开：剩余项为 13 项 (总共 18 项，剩余 13 项)，超过 2 行容量 (6*2)，分为 3 行！
             // 行1: 返回 + 6项 (操作6~11)
@@ -634,7 +636,7 @@ namespace AIHelper.Tests
 
             var visualDefault = toolbar.GetCurrentVisualButtonLayoutForTesting();
             AssertEquals("1", visualDefault.Count.ToString(), "visual rows count should be 1");
-            AssertEquals("📋 复制", visualDefault[0][0], "first button should be copy");
+            AssertEquals("📋", visualDefault[0][0], "first button should be copy icon");
             AssertEquals("动作1", visualDefault[0][1], "second button should be action 1");
             AssertEquals("更多 ▾", visualDefault[0][6], "seventh button should be More");
 
@@ -645,23 +647,127 @@ namespace AIHelper.Tests
 
             var visualExpanded = toolbar.GetCurrentVisualButtonLayoutForTesting();
             AssertEquals("2", visualExpanded.Count.ToString(), "expanded visual rows count should be 2");
-            AssertEquals("◀ 返回", visualExpanded[0][0], "expanded row 1 first button should be Back");
+            AssertEquals("◀", visualExpanded[0][0], "expanded row 1 first button should be Back icon");
             AssertEquals("动作6", visualExpanded[0][1], "expanded row 1 second button should be action 6 (actions 1-5 excluded)");
             AssertEquals("动作11", visualExpanded[0][6], "expanded row 1 last button should be action 11");
             AssertEquals("动作12", visualExpanded[1][0], "expanded row 2 first button should be action 12");
-            AssertFalse(visualExpanded[0].Exists(t => t.Contains("复制")), "copy button should be excluded in row 1");
-            AssertFalse(visualExpanded[1].Exists(t => t.Contains("复制")), "copy button should be excluded in row 2");
+            AssertFalse(visualExpanded[0].Exists(t => t.Contains("📋")), "copy button should be excluded in row 1");
+            AssertFalse(visualExpanded[1].Exists(t => t.Contains("📋")), "copy button should be excluded in row 2");
 
-            // 3. 模拟点击“◀ 返回”返回默认操作
+            // 3. 模拟点击“◀”返回默认操作
             toolbar.TriggerBackClickForTesting();
             AssertFalse(toolbar.IsExpandedForTesting, "after back click, isExpanded should be false");
             AssertEquals("1", toolbar.RowCountForTesting.ToString(), "restored default view should have 1 row");
 
             var visualRestored = toolbar.GetCurrentVisualButtonLayoutForTesting();
             AssertEquals("1", visualRestored.Count.ToString(), "restored visual rows count should be 1");
-            AssertEquals("📋 复制", visualRestored[0][0], "first button should be copy again");
+            AssertEquals("📋", visualRestored[0][0], "first button should be copy icon again");
             AssertEquals("动作1", visualRestored[0][1], "second button should be action 1 again");
             AssertEquals("更多 ▾", visualRestored[0][6], "seventh button should be More again");
+        }
+
+        private static void TestSelectionToolbarIconOnlyTooltipAndScreenshotCopy()
+        {
+            string originalLang = LanguageManager.Instance.CurrentLanguage;
+            try
+            {
+                LanguageManager.Instance.CurrentLanguage = "zh";
+
+                var actions = new List<ActionItem>
+                {
+                    new ActionItem { Id = "a1", Name = "翻译", Icon = "🌐", SortOrder = 1, Prompt = "P1" },
+                    new ActionItem { Id = "a2", Name = "无图标操作", Icon = "", SortOrder = 2, Prompt = "P2" },
+                    new ActionItem { Id = "a3", Name = "总结", Icon = "✨", SortOrder = 3, Prompt = "P3" },
+                    new ActionItem { Id = "a4", Name = "解释", Icon = "  ", SortOrder = 4, Prompt = "P4" },
+                    new ActionItem { Id = "a5", Name = "润色", Icon = "✍️", SortOrder = 5, Prompt = "P5" },
+                    new ActionItem { Id = "a6", Name = "批量生图", Icon = "🖼️", SortOrder = 6, Prompt = "P6" },
+                    new ActionItem { Id = "a7", Name = "纯文本操作", Icon = null, SortOrder = 7, Prompt = "P7" }
+                };
+
+                var toolbar = new AIHelper.Views.SelectionToolbarWindow();
+
+                // 1. 划词工具条 & 桌面菜单文件工具条：有图标仅显示图标且 ToolTip 为名称，无图标显示名称且无 ToolTip
+                foreach (bool isForFile in new[] { false, true })
+                {
+                    toolbar.SetupForTesting(actions, copyMode: 1, isExpanded: false, isForScreenshot: false, isForFile: isForFile);
+                    var buttons = toolbar.GetCurrentVisualButtonsWithTooltipsForTesting();
+                    AssertEquals("1", buttons.Count.ToString(), "toolbar should have 1 row");
+                    AssertEquals("📋", buttons[0][0].Content, "copy button should show icon only");
+                    AssertEquals("复制", buttons[0][0].ToolTip, "copy button tooltip should be action name");
+                    AssertEquals("🌐", buttons[0][1].Content, "action with icon should show icon only");
+                    AssertEquals("翻译", buttons[0][1].ToolTip, "action with icon should have name tooltip");
+                    AssertEquals("无图标操作", buttons[0][2].Content, "action without icon should show name");
+                    AssertTrue(buttons[0][2].ToolTip == null, "action without icon should not have tooltip");
+                    AssertEquals("✨", buttons[0][3].Content, "third action should show icon only");
+                    AssertEquals("总结", buttons[0][3].ToolTip, "third action tooltip should be name");
+                    AssertEquals("解释", buttons[0][4].Content, "whitespace icon should fall back to name");
+                    AssertTrue(buttons[0][4].ToolTip == null, "whitespace icon should not have tooltip");
+                    AssertEquals("更多 ▾", buttons[0][6].Content, "more button should keep text");
+
+                    // 展开更多后：返回仅显示图标且 ToolTip 为“返回”，其余操作同样遵守有图标仅显示图标规则
+                    toolbar.TriggerMoreClickForTesting();
+                    var expanded = toolbar.GetCurrentVisualButtonsWithTooltipsForTesting();
+                    AssertEquals("◀", expanded[0][0].Content, "back button should show icon only");
+                    AssertEquals("返回", expanded[0][0].ToolTip, "back button tooltip should be 返回");
+                    AssertEquals("🖼️", expanded[0][1].Content, "expanded action with icon should show icon only");
+                    AssertEquals("批量生图", expanded[0][1].ToolTip, "expanded action with icon tooltip should be name");
+                    AssertEquals("纯文本操作", expanded[0][2].Content, "expanded action without icon should show name");
+                    AssertTrue(expanded[0][2].ToolTip == null, "expanded action without icon should have no tooltip");
+                }
+
+                // 2. 截图工具条：保存操作左边增加复制操作，且在 copyMode=1/2 时不重复添加复制按钮
+                foreach (int cm in new[] { 0, 1, 2 })
+                {
+                    var computed = AIHelper.Views.SelectionToolbarWindow.ComputeButtonLayout(actions, isExpanded: false, copyMode: cm, isForScreenshot: true);
+                    AssertEquals("▦", computed[0][0], "screenshot row[0] should be mosaic icon");
+                    AssertEquals("📋", computed[0][1], "screenshot row[1] should be copy icon (left of save)");
+                    AssertEquals("💾", computed[0][2], "screenshot row[2] should be save icon");
+                    AssertEquals("📝", computed[0][3], "screenshot row[3] should be extract text icon");
+                    AssertEquals("🌐", computed[0][4], "screenshot row[4] should be first action icon");
+                    AssertEquals("1", computed[0].Count(x => x == "📋").ToString(), "screenshot toolbar must not duplicate copy icon regardless of copyMode");
+                }
+
+                // 创建两张不同颜色的位图，模拟截图原图和马赛克处理后的更新图像
+                var originalBmp = System.Windows.Media.Imaging.BitmapSource.Create(
+                    2, 2, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null,
+                    new byte[] { 10, 20, 30, 255, 10, 20, 30, 255, 10, 20, 30, 255, 10, 20, 30, 255 }, 8);
+                originalBmp.Freeze();
+                var mosaicBmp = System.Windows.Media.Imaging.BitmapSource.Create(
+                    2, 2, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null,
+                    new byte[] { 99, 88, 77, 255, 99, 88, 77, 255, 99, 88, 77, 255, 99, 88, 77, 255 }, 8);
+                mosaicBmp.Freeze();
+
+                bool screenshotCopiedFired = false;
+                toolbar.ScreenshotCopied += () => screenshotCopiedFired = true;
+                toolbar.SetupForTesting(actions, copyMode: 2, isExpanded: false, isForScreenshot: true, screenshotImage: originalBmp);
+
+                var ssButtons = toolbar.GetCurrentVisualButtonsWithTooltipsForTesting();
+                AssertEquals("▦", ssButtons[0][0].Content, "screenshot visual[0] is mosaic");
+                AssertEquals("马赛克", ssButtons[0][0].ToolTip, "mosaic tooltip");
+                AssertEquals("📋", ssButtons[0][1].Content, "screenshot visual[1] is copy");
+                AssertEquals("复制", ssButtons[0][1].ToolTip, "copy tooltip");
+                AssertEquals("💾", ssButtons[0][2].Content, "screenshot visual[2] is save");
+                AssertEquals("保存图片", ssButtons[0][2].ToolTip, "save tooltip");
+                AssertEquals("📝", ssButtons[0][3].Content, "screenshot visual[3] is extract text");
+                AssertEquals("提取文字", ssButtons[0][3].ToolTip, "extract text tooltip");
+
+                // 模拟打马赛克后实时更新图像，再点击截图工具条上的复制按钮
+                toolbar.UpdateScreenshotImage(mosaicBmp);
+                AssertTrue(toolbar.ClickVisualButtonByContentForTesting("📋"), "clicking screenshot copy button should succeed");
+                AssertTrue(screenshotCopiedFired, "ScreenshotCopied event should fire after copying screenshot");
+
+                var clipboardImg = System.Windows.Clipboard.GetImage();
+                AssertTrue(clipboardImg != null, "clipboard should contain copied screenshot image");
+                var copiedPixels = new byte[4];
+                clipboardImg.CopyPixels(new System.Windows.Int32Rect(0, 0, 1, 1), copiedPixels, 4, 0);
+                AssertEquals("99", copiedPixels[0].ToString(), "copied pixel B channel should match mosaic-updated image");
+                AssertEquals("88", copiedPixels[1].ToString(), "copied pixel G channel should match mosaic-updated image");
+                AssertEquals("77", copiedPixels[2].ToString(), "copied pixel R channel should match mosaic-updated image");
+            }
+            finally
+            {
+                LanguageManager.Instance.CurrentLanguage = originalLang;
+            }
         }
 
         private static void TestQuickActionStartNewChatSettingsAndLanguage()
@@ -1775,6 +1881,58 @@ namespace AIHelper.Tests
                 AssertFalse(System.Windows.Input.InputMethod.GetIsInputMethodEnabled(tb), "IME must be disabled on hotkey TextBox");
                 AssertTrue(System.Windows.Input.InputMethod.GetPreferredImeState(tb) == System.Windows.Input.InputMethodState.Off, "PreferredImeState must be Off");
             }
+        }
+
+        private static void TestScreenshotSelectionResizeAndMove()
+        {
+            var rect = new System.Windows.Rect(100, 100, 200, 150);
+
+            // 1. Hit-testing all 4 edges, 4 corners, inside and outside
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(100, 175)) == ScreenshotService.SelectionHitRegion.Left, "left edge hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(300, 175)) == ScreenshotService.SelectionHitRegion.Right, "right edge hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(200, 100)) == ScreenshotService.SelectionHitRegion.Top, "top edge hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(200, 250)) == ScreenshotService.SelectionHitRegion.Bottom, "bottom edge hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(100, 100)) == ScreenshotService.SelectionHitRegion.TopLeft, "top-left corner hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(300, 100)) == ScreenshotService.SelectionHitRegion.TopRight, "top-right corner hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(100, 250)) == ScreenshotService.SelectionHitRegion.BottomLeft, "bottom-left corner hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(300, 250)) == ScreenshotService.SelectionHitRegion.BottomRight, "bottom-right corner hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(200, 175)) == ScreenshotService.SelectionHitRegion.Inside, "inside hit");
+            AssertTrue(ScreenshotService.HitTestSelection(rect, new System.Windows.Point(20, 20)) == ScreenshotService.SelectionHitRegion.None, "outside hit");
+
+            // 2. Resizing each edge and enforcing minimum size & bounds
+            var resizedLeft = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.Left, new System.Windows.Point(60, 175), 800, 600, 5, 5);
+            AssertTrue(Math.Abs(resizedLeft.Left - 60) < 0.001 && Math.Abs(resizedLeft.Width - 240) < 0.001 && Math.Abs(resizedLeft.Top - 100) < 0.001, "resize left edge");
+
+            var resizedRight = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.Right, new System.Windows.Point(360, 175), 800, 600, 5, 5);
+            AssertTrue(Math.Abs(resizedRight.Left - 100) < 0.001 && Math.Abs(resizedRight.Width - 260) < 0.001, "resize right edge");
+
+            var resizedTop = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.Top, new System.Windows.Point(200, 70), 800, 600, 5, 5);
+            AssertTrue(Math.Abs(resizedTop.Top - 70) < 0.001 && Math.Abs(resizedTop.Height - 180) < 0.001, "resize top edge");
+
+            var resizedBottom = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.Bottom, new System.Windows.Point(200, 320), 800, 600, 5, 5);
+            AssertTrue(Math.Abs(resizedBottom.Top - 100) < 0.001 && Math.Abs(resizedBottom.Height - 220) < 0.001, "resize bottom edge");
+
+            var clampedMin = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.Left, new System.Windows.Point(500, 175), 800, 600, 10, 10);
+            AssertTrue(Math.Abs(clampedMin.Width - 10) < 0.001 && Math.Abs(clampedMin.Right - 300) < 0.001, "resize enforces min width");
+
+            var clampedBounds = ScreenshotService.ResizeSelectionRect(rect, ScreenshotService.SelectionHitRegion.BottomRight, new System.Windows.Point(1000, 900), 800, 600, 5, 5);
+            AssertTrue(Math.Abs(clampedBounds.Right - 800) < 0.001 && Math.Abs(clampedBounds.Bottom - 600) < 0.001, "resize clamps to overlay bounds");
+
+            // 3. Keyboard arrow movement preserves dimensions and clamps to bounds
+            var movedRight = ScreenshotService.MoveSelectionRect(rect, 10, 0, 800, 600);
+            AssertTrue(Math.Abs(movedRight.Left - 110) < 0.001 && Math.Abs(movedRight.Top - 100) < 0.001 && Math.Abs(movedRight.Width - 200) < 0.001 && Math.Abs(movedRight.Height - 150) < 0.001, "move right");
+
+            var movedUpClamped = ScreenshotService.MoveSelectionRect(rect, -150, -150, 800, 600);
+            AssertTrue(Math.Abs(movedUpClamped.Left - 0) < 0.001 && Math.Abs(movedUpClamped.Top - 0) < 0.001 && Math.Abs(movedUpClamped.Width - 200) < 0.001 && Math.Abs(movedUpClamped.Height - 150) < 0.001, "move clamps at top-left without shrinking");
+
+            var movedBottomRightClamped = ScreenshotService.MoveSelectionRect(rect, 900, 900, 800, 600);
+            AssertTrue(Math.Abs(movedBottomRightClamped.Left - 600) < 0.001 && Math.Abs(movedBottomRightClamped.Top - 450) < 0.001 && Math.Abs(movedBottomRightClamped.Width - 200) < 0.001 && Math.Abs(movedBottomRightClamped.Height - 150) < 0.001, "move clamps at bottom-right without shrinking");
+
+            // 4. Cursor mapping for selection hit regions (Inside shows SizeAll move cursor)
+            AssertTrue(AIHelper.Views.ScreenshotOverlayWindow.GetCursorForHitRegion(ScreenshotService.SelectionHitRegion.Inside) == System.Windows.Input.Cursors.SizeAll, "inside hit should show SizeAll move cursor");
+            AssertTrue(AIHelper.Views.ScreenshotOverlayWindow.GetCursorForHitRegion(ScreenshotService.SelectionHitRegion.None) == System.Windows.Input.Cursors.Cross, "outside hit should show Cross cursor");
+            AssertTrue(AIHelper.Views.ScreenshotOverlayWindow.GetCursorForHitRegion(ScreenshotService.SelectionHitRegion.Left) == System.Windows.Input.Cursors.SizeWE, "left edge should show SizeWE cursor");
+            AssertTrue(AIHelper.Views.ScreenshotOverlayWindow.GetCursorForHitRegion(ScreenshotService.SelectionHitRegion.TopLeft) == System.Windows.Input.Cursors.SizeNWSE, "top-left corner should show SizeNWSE cursor");
         }
 
         private static void AssertTrue(bool condition, string message)

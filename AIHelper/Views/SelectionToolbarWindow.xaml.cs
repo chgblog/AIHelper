@@ -83,7 +83,15 @@ namespace AIHelper.Views
         }
 
         /// <summary>
-        /// 计算工具条在不同状态下的布局结构（行与各按钮名称），供自动化测试与逻辑校验
+        /// 获取工具条按钮的显示内容：有图标时仅显示图标，无图标时显示操作名称
+        /// </summary>
+        internal static string GetButtonDisplayContent(string icon, string name)
+        {
+            return !string.IsNullOrWhiteSpace(icon) ? icon.Trim() : (name ?? string.Empty);
+        }
+
+        /// <summary>
+        /// 计算工具条在不同状态下的布局结构（行与各按钮显示文本），供自动化测试与逻辑校验
         /// </summary>
         internal static List<List<string>> ComputeButtonLayout(List<ActionItem> actions, bool isExpanded, int copyMode)
         {
@@ -103,12 +111,12 @@ namespace AIHelper.Views
 
             if (isExpanded)
             {
-                var row = new List<string> { "◀ 返回" };
+                var row = new List<string> { "◀" };
                 var remaining = sortedActions.Skip(MaxInitialActions).ToList();
                 int firstRowCount = Math.Min(remaining.Count, MaxActionsPerRowInMore);
                 for (int i = 0; i < firstRowCount; i++)
                 {
-                    row.Add(remaining[i].Name);
+                    row.Add(GetButtonDisplayContent(remaining[i].Icon, remaining[i].Name));
                 }
                 result.Add(row);
 
@@ -120,7 +128,7 @@ namespace AIHelper.Views
                         int count = Math.Min(MaxActionsPerRowInMore, remaining.Count - i);
                         for (int j = 0; j < count; j++)
                         {
-                            nextRow.Add(remaining[i + j].Name);
+                            nextRow.Add(GetButtonDisplayContent(remaining[i + j].Icon, remaining[i + j].Name));
                         }
                         result.Add(nextRow);
                     }
@@ -131,13 +139,14 @@ namespace AIHelper.Views
                 var row = new List<string>();
                 if (isForScreenshot)
                 {
-                    row.Add("▦ 马赛克");
-                    row.Add("💾 保存图片");
-                    row.Add("📝 提取文字");
+                    row.Add("▦");
+                    row.Add("📋");
+                    row.Add("💾");
+                    row.Add("📝");
                 }
-                if (copyMode == 1)
+                if (!isForScreenshot && copyMode == 1)
                 {
-                    row.Add("📋 复制");
+                    row.Add("📋");
                 }
 
                 if (hasActions)
@@ -146,7 +155,7 @@ namespace AIHelper.Views
                     var display = hasMore ? sortedActions.Take(MaxInitialActions) : sortedActions;
                     foreach (var a in display)
                     {
-                        row.Add(a.Name);
+                        row.Add(GetButtonDisplayContent(a.Icon, a.Name));
                     }
                     if (hasMore)
                     {
@@ -154,9 +163,9 @@ namespace AIHelper.Views
                     }
                 }
 
-                if (copyMode == 2)
+                if (!isForScreenshot && copyMode == 2)
                 {
-                    row.Add("📋 复制");
+                    row.Add("📋");
                 }
 
                 result.Add(row);
@@ -191,6 +200,49 @@ namespace AIHelper.Views
             return result;
         }
 
+        internal List<List<(string Content, string ToolTip)>> GetCurrentVisualButtonsWithTooltipsForTesting()
+        {
+            var result = new List<List<(string Content, string ToolTip)>>();
+            if (buttonPanel == null) return result;
+
+            foreach (UIElement child in buttonPanel.Children)
+            {
+                if (child is StackPanel rowPanel)
+                {
+                    var rowItems = new List<(string Content, string ToolTip)>();
+                    foreach (UIElement rowChild in rowPanel.Children)
+                    {
+                        if (rowChild is Button btn && btn.Content is string text)
+                        {
+                            rowItems.Add((text, btn.ToolTip as string));
+                        }
+                    }
+                    result.Add(rowItems);
+                }
+            }
+            return result;
+        }
+
+        internal bool ClickVisualButtonByContentForTesting(string content)
+        {
+            if (buttonPanel == null) return false;
+            foreach (UIElement child in buttonPanel.Children)
+            {
+                if (child is StackPanel rowPanel)
+                {
+                    foreach (UIElement rowChild in rowPanel.Children)
+                    {
+                        if (rowChild is Button btn && string.Equals(btn.Content as string, content, StringComparison.Ordinal))
+                        {
+                            btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         internal void TriggerMoreClickForTesting()
         {
             _isExpanded = true;
@@ -203,12 +255,14 @@ namespace AIHelper.Views
             BuildButtons();
         }
 
-        internal void SetupForTesting(List<ActionItem> actions, int copyMode = 0, bool isExpanded = false, bool isForScreenshot = false)
+        internal void SetupForTesting(List<ActionItem> actions, int copyMode = 0, bool isExpanded = false, bool isForScreenshot = false, bool isForFile = false, BitmapSource screenshotImage = null)
         {
             _actions = actions?.Where(a => a != null).OrderBy(a => a.SortOrder).ToList();
             _copyMode = copyMode;
             _isExpanded = isExpanded;
             _isForScreenshot = isForScreenshot;
+            _isForFile = isForFile;
+            _screenshotImage = screenshotImage;
             BuildButtons();
         }
 
@@ -302,7 +356,7 @@ namespace AIHelper.Views
         }
 
         /// <summary>
-        /// 在截图选区下方显示工具条（最前面包含马赛克、保存图片、提取文字按钮，不自动隐藏）
+        /// 在截图选区下方显示工具条（最前面包含马赛克、复制、保存图片、提取文字按钮，不自动隐藏）
         /// </summary>
         public void ShowForScreenshot(BitmapSource image, Rect selectionScreenRect, List<ActionItem> actions, int copyMode = 0)
         {
@@ -355,6 +409,28 @@ namespace AIHelper.Views
             if (_isForScreenshot && image != null)
             {
                 _screenshotImage = image;
+            }
+        }
+
+        /// <summary>
+        /// 在不重播入场动画的前提下实时更新截图图像与工具条位置（适用于键盘微调选区位置）
+        /// </summary>
+        public void UpdateScreenshotSelection(BitmapSource image, Rect selectionScreenRect)
+        {
+            if (!_isForScreenshot || !IsToolbarVisible) return;
+            try
+            {
+                if (image != null)
+                {
+                    _screenshotImage = image;
+                }
+                _screenshotSelectionScreenRect = selectionScreenRect;
+                PositionWindowBelowRect(_screenshotSelectionScreenRect);
+                EnsureAboveOverlay();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("SelectionToolbarWindow: UpdateScreenshotSelection failed.", ex);
             }
         }
 
@@ -544,7 +620,8 @@ namespace AIHelper.Views
 
                 var btn = new Button
                 {
-                    Content = "▦ " + mosaicText,
+                    Content = "▦",
+                    ToolTip = mosaicText,
                     Style = (Style)FindResource(_isMosaicMode ? "ToolbarButtonActiveStyle" : "ToolbarButtonStyle")
                 };
 
@@ -572,7 +649,8 @@ namespace AIHelper.Views
 
                 var btn = new Button
                 {
-                    Content = "📝 " + extractText,
+                    Content = "📝",
+                    ToolTip = extractText,
                     Style = (Style)FindResource("ToolbarButtonStyle")
                 };
 
@@ -803,7 +881,8 @@ namespace AIHelper.Views
 
                 var btn = new Button
                 {
-                    Content = "💾 " + saveText,
+                    Content = "💾",
+                    ToolTip = saveText,
                     Style = (Style)FindResource("ToolbarButtonStyle")
                 };
 
@@ -833,7 +912,8 @@ namespace AIHelper.Views
 
                 var btn = new Button
                 {
-                    Content = "📋 " + copyText,
+                    Content = "📋",
+                    ToolTip = copyText,
                     Style = (Style)FindResource("ToolbarButtonStyle")
                 };
 
@@ -864,7 +944,7 @@ namespace AIHelper.Views
                         HideImmediately();
                         ScreenshotCopied?.Invoke();
                     }
-                    else
+                    else if (!_isForScreenshot)
                     {
                         HideToolbar();
                     }
@@ -875,9 +955,11 @@ namespace AIHelper.Views
 
             Button CreateActionButton(ActionItem action)
             {
+                bool hasIcon = !string.IsNullOrWhiteSpace(action.Icon);
                 var btn = new Button
                 {
-                    Content = (string.IsNullOrEmpty(action.Icon) ? "" : action.Icon + " ") + action.Name,
+                    Content = GetButtonDisplayContent(action.Icon, action.Name),
+                    ToolTip = hasIcon ? action.Name : null,
                     Tag = action,
                     Style = (Style)FindResource("ToolbarButtonStyle")
                 };
@@ -947,13 +1029,13 @@ namespace AIHelper.Views
             {
                 string backText = LanguageManager.Instance["SelectionToolbar_Back"];
                 if (string.IsNullOrEmpty(backText)) backText = "返回";
-                string backContent = backText.StartsWith("◀") || backText.StartsWith("◂") || backText.StartsWith("←")
-                    ? backText
-                    : "◀ " + backText;
+                string backTooltip = backText.TrimStart('◀', '◂', '←', ' ');
+                if (string.IsNullOrEmpty(backTooltip)) backTooltip = "返回";
 
                 var backBtn = new Button
                 {
-                    Content = backContent,
+                    Content = "◀",
+                    ToolTip = backTooltip,
                     Style = (Style)FindResource("ToolbarButtonStyle")
                 };
 
@@ -1017,16 +1099,17 @@ namespace AIHelper.Views
             {
                 currentRow = CreateRow();
 
-                // 0. Screenshot-specific buttons: Mosaic (leftmost), Save image, Extract text
+                // 0. Screenshot-specific buttons: Mosaic (leftmost), Copy, Save image, Extract text
                 if (_isForScreenshot)
                 {
                     AddButtonToRow(currentRow, CreateMosaicButton());
+                    AddButtonToRow(currentRow, CreateCopyButton());
                     AddButtonToRow(currentRow, CreateSaveImageButton());
                     AddButtonToRow(currentRow, CreateExtractTextButton());
                 }
 
-                // 1. Copy at first position
-                if (_copyMode == 1)
+                // 1. Copy at first position (text / file toolbar; screenshot toolbar already places Copy left of Save)
+                if (!_isForScreenshot && _copyMode == 1)
                 {
                     AddButtonToRow(currentRow, CreateCopyButton());
                 }
@@ -1048,8 +1131,8 @@ namespace AIHelper.Views
                     }
                 }
 
-                // 3. Copy at last position
-                if (_copyMode == 2)
+                // 3. Copy at last position (text / file toolbar)
+                if (!_isForScreenshot && _copyMode == 2)
                 {
                     AddButtonToRow(currentRow, CreateCopyButton());
                 }

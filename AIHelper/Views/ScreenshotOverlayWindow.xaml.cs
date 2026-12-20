@@ -15,13 +15,14 @@ using AIHelper.Services;
 namespace AIHelper.Views
 {
     /// <summary>
-    /// 全屏截图选区覆盖层：冻结当前屏幕，支持鼠标拖拽框选区域、选区内方形画笔打马赛克与撤销、重新框选、右键/Esc 取消
+    /// 全屏截图选区覆盖层：冻结当前屏幕，支持鼠标拖拽框选、拖动选区内部移动位置、拖动选区边界调整大小、方向键微调位置、选区内方形画笔打马赛克与撤销、重新框选、右键/Esc 取消
     /// </summary>
     public partial class ScreenshotOverlayWindow : Window
     {
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const uint SWP_SHOWWINDOW = 0x0040;
         private const int MaxMosaicUndoSteps = 20;
+        private const double HandleVisualSizeDip = 7.0;
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -31,6 +32,12 @@ namespace AIHelper.Views
         private readonly Rectangle _virtualBoundsPx;
 
         private bool _isDragging;
+        private bool _isResizing;
+        private bool _isMoving;
+        private ScreenshotService.SelectionHitRegion _activeResizeHandle = ScreenshotService.SelectionHitRegion.None;
+        private Rect _resizeInitialSelectionDip = Rect.Empty;
+        private System.Windows.Point _moveStartDip;
+        private Rect _moveInitialSelectionDip = Rect.Empty;
         private bool _hasSelection;
         private System.Windows.Point _dragStartDip;
         private Rect _currentSelectionDip = Rect.Empty;
@@ -56,6 +63,11 @@ namespace AIHelper.Views
         /// 选区完成后触发，传入裁剪后的 BitmapSource 与选区在屏幕坐标中的矩形
         /// </summary>
         public event Action<BitmapSource, Rect> SelectionCompleted;
+
+        /// <summary>
+        /// 选区位置通过键盘微调后触发，用于无闪烁实时更新图像与工具条位置
+        /// </summary>
+        public event Action<BitmapSource, Rect> SelectionAdjusted;
 
         /// <summary>
         /// 选区图像被编辑（如打马赛克或撤销）后触发，传入最新的冻结 BitmapSource
@@ -143,9 +155,13 @@ namespace AIHelper.Views
             {
                 StopMosaicPaintingIfNeeded();
                 HideMosaicBrushCursor();
+                UpdateSelectionHandles();
+                UpdateCursorForPosition(Mouse.GetPosition(rootGrid));
             }
             else
             {
+                this.Cursor = Cursors.Cross;
+                UpdateSelectionHandles();
                 var pos = Mouse.GetPosition(rootGrid);
                 UpdateMosaicBrushCursor(pos);
             }
@@ -199,13 +215,20 @@ namespace AIHelper.Views
         public void ClearSelectionSilent()
         {
             _isDragging = false;
+            _isResizing = false;
+            _isMoving = false;
+            _activeResizeHandle = ScreenshotService.SelectionHitRegion.None;
+            _resizeInitialSelectionDip = Rect.Empty;
+            _moveInitialSelectionDip = Rect.Empty;
             _hasSelection = false;
             _currentSelectionDip = Rect.Empty;
             _selectionCropRect = Int32Rect.Empty;
             ResetMosaicState();
             selectionBorder.Visibility = Visibility.Collapsed;
+            HideResizeHandles();
             sizeBadge.Visibility = Visibility.Collapsed;
             hintBanner.Visibility = Visibility.Visible;
+            this.Cursor = Cursors.Cross;
             UpdateMaskGeometry();
         }
 
@@ -372,11 +395,53 @@ namespace AIHelper.Views
                     e.Handled = true;
                     UndoMosaicStroke();
                 }
+                return;
+            }
+
+            if (e.Key == Key.Left || e.Key == Key.Right || e.Key == Key.Up || e.Key == Key.Down)
+            {
+                if (_hasSelection && !_isDragging && !_isResizing && !_isMoving && !_isPaintingMosaic && !_isMosaicMode)
+                {
+                    int multiplier = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? 10 : 1;
+                    double stepX = (_screenBitmap.PixelWidth > 0 && rootGrid.ActualWidth > 0)
+                        ? rootGrid.ActualWidth / _screenBitmap.PixelWidth
+                        : 1.0;
+                    double stepY = (_screenBitmap.PixelHeight > 0 && rootGrid.ActualHeight > 0)
+                        ? rootGrid.ActualHeight / _screenBitmap.PixelHeight
+                        : 1.0;
+
+                    double deltaX = 0;
+                    double deltaY = 0;
+                    if (e.Key == Key.Left) deltaX = -stepX * multiplier;
+                    else if (e.Key == Key.Right) deltaX = stepX * multiplier;
+                    else if (e.Key == Key.Up) deltaY = -stepY * multiplier;
+                    else if (e.Key == Key.Down) deltaY = stepY * multiplier;
+
+                    var moved = ScreenshotService.MoveSelectionRect(
+                        _currentSelectionDip,
+                        deltaX,
+                        deltaY,
+                        rootGrid.ActualWidth,
+                        rootGrid.ActualHeight);
+
+                    e.Handled = true;
+                    if (moved != _currentSelectionDip)
+                    {
+                        _currentSelectionDip = moved;
+                        FinalizeSelectionAndNotify(isIncrementalUpdate: true);
+                        UpdateCursorForPosition(Mouse.GetPosition(rootGrid));
+                    }
+                }
             }
         }
 
         private void RootGrid_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            if (!this.IsFocused)
+            {
+                this.Focus();
+            }
+
             var posDip = e.GetPosition(rootGrid);
 
             // 马赛克模式下，在选区内按下左键进行方形画笔涂抹；选区外点击不误删已有马赛克
@@ -399,8 +464,38 @@ namespace AIHelper.Views
                 return;
             }
 
+            // 已有选区时：命中边界/角点手柄进入调整大小模式，命中选区内部进入拖动移动模式
             if (_hasSelection)
             {
+                var hitRegion = ScreenshotService.HitTestSelection(_currentSelectionDip, posDip);
+                if (ScreenshotService.IsResizeHandle(hitRegion))
+                {
+                    ResetMosaicState();
+                    SelectionCleared?.Invoke();
+                    _isResizing = true;
+                    _activeResizeHandle = hitRegion;
+                    _resizeInitialSelectionDip = _currentSelectionDip;
+                    this.Cursor = GetCursorForHitRegion(hitRegion);
+                    rootGrid.CaptureMouse();
+                    UpdateSelectionVisuals();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (hitRegion == ScreenshotService.SelectionHitRegion.Inside)
+                {
+                    ResetMosaicState();
+                    SelectionCleared?.Invoke();
+                    _isMoving = true;
+                    _moveStartDip = posDip;
+                    _moveInitialSelectionDip = _currentSelectionDip;
+                    this.Cursor = Cursors.SizeAll;
+                    rootGrid.CaptureMouse();
+                    UpdateSelectionVisuals();
+                    e.Handled = true;
+                    return;
+                }
+
                 ResetMosaicState();
                 SelectionCleared?.Invoke();
             }
@@ -410,6 +505,7 @@ namespace AIHelper.Views
             _hasSelection = false;
             _dragStartDip = posDip;
             _currentSelectionDip = new Rect(_dragStartDip, _dragStartDip);
+            this.Cursor = Cursors.Cross;
             hintBanner.Visibility = Visibility.Collapsed;
             rootGrid.CaptureMouse();
             UpdateSelectionVisuals();
@@ -439,14 +535,45 @@ namespace AIHelper.Views
                 return;
             }
 
-            if (!_isDragging) return;
+            if (_isMoving)
+            {
+                if (e.LeftButton != MouseButtonState.Pressed)
+                {
+                    CompleteMove(currentPos);
+                    return;
+                }
 
-            _currentSelectionDip = ScreenshotService.NormalizeSelectionRect(
-                _dragStartDip,
-                currentPos,
-                rootGrid.ActualWidth,
-                rootGrid.ActualHeight);
-            UpdateSelectionVisuals();
+                ApplyMoveDrag(currentPos);
+                return;
+            }
+
+            if (_isResizing)
+            {
+                if (e.LeftButton != MouseButtonState.Pressed)
+                {
+                    CompleteResize(currentPos);
+                    return;
+                }
+
+                ApplyResizeDrag(currentPos);
+                return;
+            }
+
+            if (_isDragging)
+            {
+                _currentSelectionDip = ScreenshotService.NormalizeSelectionRect(
+                    _dragStartDip,
+                    currentPos,
+                    rootGrid.ActualWidth,
+                    rootGrid.ActualHeight);
+                UpdateSelectionVisuals();
+                return;
+            }
+
+            if (_hasSelection)
+            {
+                UpdateCursorForPosition(currentPos);
+            }
         }
 
         private void RootGrid_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -460,6 +587,20 @@ namespace AIHelper.Views
                 StopMosaicPaintingIfNeeded();
                 UpdateMosaicBrushCursor(endPos);
                 NotifySelectionImageUpdated();
+                e.Handled = true;
+                return;
+            }
+
+            if (_isMoving)
+            {
+                CompleteMove(e.GetPosition(rootGrid));
+                e.Handled = true;
+                return;
+            }
+
+            if (_isResizing)
+            {
+                CompleteResize(e.GetPosition(rootGrid));
                 e.Handled = true;
                 return;
             }
@@ -479,6 +620,72 @@ namespace AIHelper.Views
                 rootGrid.ActualWidth,
                 rootGrid.ActualHeight);
 
+            FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+            UpdateCursorForPosition(dragEndPos);
+            e.Handled = true;
+        }
+
+        private void ApplyResizeDrag(System.Windows.Point currentPos)
+        {
+            double minWidthDip = (_screenBitmap.PixelWidth > 0 && rootGrid.ActualWidth > 0)
+                ? Math.Max(1.0, ScreenshotService.MinSelectionPixels * rootGrid.ActualWidth / _screenBitmap.PixelWidth)
+                : ScreenshotService.MinSelectionPixels;
+            double minHeightDip = (_screenBitmap.PixelHeight > 0 && rootGrid.ActualHeight > 0)
+                ? Math.Max(1.0, ScreenshotService.MinSelectionPixels * rootGrid.ActualHeight / _screenBitmap.PixelHeight)
+                : ScreenshotService.MinSelectionPixels;
+
+            _currentSelectionDip = ScreenshotService.ResizeSelectionRect(
+                _resizeInitialSelectionDip,
+                _activeResizeHandle,
+                currentPos,
+                rootGrid.ActualWidth,
+                rootGrid.ActualHeight,
+                minWidthDip,
+                minHeightDip);
+            UpdateSelectionVisuals();
+        }
+
+        private void CompleteResize(System.Windows.Point endPos)
+        {
+            ApplyResizeDrag(endPos);
+            _isResizing = false;
+            _activeResizeHandle = ScreenshotService.SelectionHitRegion.None;
+            if (rootGrid.IsMouseCaptured)
+            {
+                rootGrid.ReleaseMouseCapture();
+            }
+            FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+            UpdateCursorForPosition(endPos);
+        }
+
+        private void ApplyMoveDrag(System.Windows.Point currentPos)
+        {
+            double deltaX = currentPos.X - _moveStartDip.X;
+            double deltaY = currentPos.Y - _moveStartDip.Y;
+            _currentSelectionDip = ScreenshotService.MoveSelectionRect(
+                _moveInitialSelectionDip,
+                deltaX,
+                deltaY,
+                rootGrid.ActualWidth,
+                rootGrid.ActualHeight);
+            UpdateSelectionVisuals();
+        }
+
+        private void CompleteMove(System.Windows.Point endPos)
+        {
+            ApplyMoveDrag(endPos);
+            _isMoving = false;
+            _moveInitialSelectionDip = Rect.Empty;
+            if (rootGrid.IsMouseCaptured)
+            {
+                rootGrid.ReleaseMouseCapture();
+            }
+            FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+            UpdateCursorForPosition(endPos);
+        }
+
+        private void FinalizeSelectionAndNotify(bool isIncrementalUpdate)
+        {
             var cropRect = ScreenshotService.ComputePhysicalCropRect(
                 _currentSelectionDip,
                 rootGrid.ActualWidth,
@@ -520,8 +727,14 @@ namespace AIHelper.Views
                 windowCropRect.Width,
                 windowCropRect.Height);
 
-            SelectionCompleted?.Invoke(cropped, selectionScreenPx);
-            e.Handled = true;
+            if (isIncrementalUpdate)
+            {
+                SelectionAdjusted?.Invoke(cropped, selectionScreenPx);
+            }
+            else
+            {
+                SelectionCompleted?.Invoke(cropped, selectionScreenPx);
+            }
         }
 
         private void InitializeMosaicLayer(BitmapSource cropped)
@@ -558,6 +771,20 @@ namespace AIHelper.Views
                 _isPaintingMosaic = false;
                 NotifySelectionImageUpdated();
             }
+            else if (_isMoving)
+            {
+                _isMoving = false;
+                _moveInitialSelectionDip = Rect.Empty;
+                FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+                UpdateCursorForPosition(Mouse.GetPosition(rootGrid));
+            }
+            else if (_isResizing)
+            {
+                _isResizing = false;
+                _activeResizeHandle = ScreenshotService.SelectionHitRegion.None;
+                FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+                UpdateCursorForPosition(Mouse.GetPosition(rootGrid));
+            }
         }
 
         private void RootGrid_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -573,7 +800,37 @@ namespace AIHelper.Views
             {
                 _isMosaicMode = false;
                 HideMosaicBrushCursor();
+                UpdateSelectionHandles();
+                UpdateCursorForPosition(e.GetPosition(rootGrid));
                 MosaicModeExited?.Invoke();
+                return;
+            }
+
+            if (_isMoving)
+            {
+                _isMoving = false;
+                if (rootGrid.IsMouseCaptured)
+                {
+                    rootGrid.ReleaseMouseCapture();
+                }
+                _currentSelectionDip = _moveInitialSelectionDip;
+                _moveInitialSelectionDip = Rect.Empty;
+                FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+                UpdateCursorForPosition(e.GetPosition(rootGrid));
+                return;
+            }
+
+            if (_isResizing)
+            {
+                _isResizing = false;
+                _activeResizeHandle = ScreenshotService.SelectionHitRegion.None;
+                if (rootGrid.IsMouseCaptured)
+                {
+                    rootGrid.ReleaseMouseCapture();
+                }
+                _currentSelectionDip = _resizeInitialSelectionDip;
+                FinalizeSelectionAndNotify(isIncrementalUpdate: false);
+                UpdateCursorForPosition(e.GetPosition(rootGrid));
                 return;
             }
 
@@ -597,6 +854,99 @@ namespace AIHelper.Views
             CancelAndClose();
         }
 
+        internal static Cursor GetCursorForHitRegion(ScreenshotService.SelectionHitRegion region)
+        {
+            switch (region)
+            {
+                case ScreenshotService.SelectionHitRegion.Left:
+                case ScreenshotService.SelectionHitRegion.Right:
+                    return Cursors.SizeWE;
+                case ScreenshotService.SelectionHitRegion.Top:
+                case ScreenshotService.SelectionHitRegion.Bottom:
+                    return Cursors.SizeNS;
+                case ScreenshotService.SelectionHitRegion.TopLeft:
+                case ScreenshotService.SelectionHitRegion.BottomRight:
+                    return Cursors.SizeNWSE;
+                case ScreenshotService.SelectionHitRegion.TopRight:
+                case ScreenshotService.SelectionHitRegion.BottomLeft:
+                    return Cursors.SizeNESW;
+                case ScreenshotService.SelectionHitRegion.Inside:
+                    return Cursors.SizeAll;
+                default:
+                    return Cursors.Cross;
+            }
+        }
+
+        private void UpdateCursorForPosition(System.Windows.Point posDip)
+        {
+            if (!_hasSelection || _isMosaicMode || _isDragging)
+            {
+                this.Cursor = Cursors.Cross;
+                return;
+            }
+
+            if (_isMoving)
+            {
+                this.Cursor = Cursors.SizeAll;
+                return;
+            }
+
+            if (_isResizing)
+            {
+                this.Cursor = GetCursorForHitRegion(_activeResizeHandle);
+                return;
+            }
+
+            var hit = ScreenshotService.HitTestSelection(_currentSelectionDip, posDip);
+            this.Cursor = GetCursorForHitRegion(hit);
+        }
+
+        private void HideResizeHandles()
+        {
+            handleTopLeft.Visibility = Visibility.Collapsed;
+            handleTop.Visibility = Visibility.Collapsed;
+            handleTopRight.Visibility = Visibility.Collapsed;
+            handleRight.Visibility = Visibility.Collapsed;
+            handleBottomRight.Visibility = Visibility.Collapsed;
+            handleBottom.Visibility = Visibility.Collapsed;
+            handleBottomLeft.Visibility = Visibility.Collapsed;
+            handleLeft.Visibility = Visibility.Collapsed;
+        }
+
+        private void UpdateSelectionHandles()
+        {
+            if ((!_hasSelection && !_isResizing && !_isMoving) || _isMosaicMode ||
+                _currentSelectionDip.IsEmpty || _currentSelectionDip.Width < 1 || _currentSelectionDip.Height < 1)
+            {
+                HideResizeHandles();
+                return;
+            }
+
+            double left = _currentSelectionDip.Left;
+            double top = _currentSelectionDip.Top;
+            double right = _currentSelectionDip.Right;
+            double bottom = _currentSelectionDip.Bottom;
+            double midX = left + _currentSelectionDip.Width / 2.0;
+            double midY = top + _currentSelectionDip.Height / 2.0;
+            double half = HandleVisualSizeDip / 2.0;
+
+            PlaceHandle(handleTopLeft, left - half, top - half);
+            PlaceHandle(handleTop, midX - half, top - half);
+            PlaceHandle(handleTopRight, right - half, top - half);
+            PlaceHandle(handleRight, right - half, midY - half);
+            PlaceHandle(handleBottomRight, right - half, bottom - half);
+            PlaceHandle(handleBottom, midX - half, bottom - half);
+            PlaceHandle(handleBottomLeft, left - half, bottom - half);
+            PlaceHandle(handleLeft, left - half, midY - half);
+        }
+
+        private static void PlaceHandle(UIElement handle, double left, double top)
+        {
+            Canvas.SetLeft(handle, left);
+            Canvas.SetTop(handle, top);
+            handle.Visibility = Visibility.Visible;
+        }
+
         private void UpdateSelectionVisuals()
         {
             UpdateMaskGeometry();
@@ -604,6 +954,7 @@ namespace AIHelper.Views
             if (_currentSelectionDip.IsEmpty || _currentSelectionDip.Width < 1 || _currentSelectionDip.Height < 1)
             {
                 selectionBorder.Visibility = Visibility.Collapsed;
+                HideResizeHandles();
                 sizeBadge.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -613,6 +964,8 @@ namespace AIHelper.Views
             selectionBorder.Width = _currentSelectionDip.Width;
             selectionBorder.Height = _currentSelectionDip.Height;
             selectionBorder.Visibility = Visibility.Visible;
+
+            UpdateSelectionHandles();
 
             var cropRect = ScreenshotService.ComputePhysicalCropRect(
                 _currentSelectionDip,

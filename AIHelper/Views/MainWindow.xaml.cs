@@ -540,6 +540,20 @@ namespace AIHelper.Views
                         }
                     };
 
+                    overlay.SelectionAdjusted += (cropped, selectionScreenPx) =>
+                    {
+                        if (_activeScreenshotOverlay != overlay) return;
+                        if (_selectionToolbar != null && _selectionToolbar.IsToolbarVisible)
+                        {
+                            _selectionToolbar.UpdateScreenshotSelection(cropped, selectionScreenPx);
+                        }
+                        else
+                        {
+                            int copyMode = _settings?.SelectionToolbarCopyMode ?? 0;
+                            _selectionToolbar?.ShowForScreenshot(cropped, selectionScreenPx, _settings?.Actions, copyMode);
+                        }
+                    };
+
                     overlay.SelectionImageUpdated += updatedImage =>
                     {
                         if (_activeScreenshotOverlay != overlay) return;

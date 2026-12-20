@@ -20,10 +20,25 @@ namespace AIHelper.Services
     public static class ScreenshotService
     {
         public const int MinSelectionPixels = 5;
+        public const double ResizeHitMarginDip = 6.0;
         public const double ToolbarVerticalGapDip = 10.0;
         public const int MinMosaicBrushSize = 8;
         public const int MaxMosaicBrushSize = 80;
         public const int DefaultMosaicBrushSize = 24;
+
+        internal enum SelectionHitRegion
+        {
+            None,
+            Inside,
+            Left,
+            Right,
+            Top,
+            Bottom,
+            TopLeft,
+            TopRight,
+            BottomLeft,
+            BottomRight
+        }
 
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
         private const int SRCCOPY = 0x00CC0020;
@@ -301,6 +316,142 @@ namespace AIHelper.Services
                     DeleteObject(hBitmap);
                 }
             }
+        }
+
+        /// <summary>
+        /// 判断命中区域是否为选区边界或角点拖拽手柄
+        /// </summary>
+        internal static bool IsResizeHandle(SelectionHitRegion region)
+        {
+            return region != SelectionHitRegion.None && region != SelectionHitRegion.Inside;
+        }
+
+        /// <summary>
+        /// 命中测试点位相对于选区的位置（四边、四角、内部或外部）
+        /// </summary>
+        internal static SelectionHitRegion HitTestSelection(Rect selectionDip, System.Windows.Point point, double hitMarginDip = ResizeHitMarginDip)
+        {
+            if (selectionDip.IsEmpty || selectionDip.Width <= 0 || selectionDip.Height <= 0)
+            {
+                return SelectionHitRegion.None;
+            }
+
+            double margin = Math.Max(1.0, hitMarginDip);
+            if (point.X < selectionDip.Left - margin || point.X > selectionDip.Right + margin ||
+                point.Y < selectionDip.Top - margin || point.Y > selectionDip.Bottom + margin)
+            {
+                return SelectionHitRegion.None;
+            }
+
+            double distLeft = Math.Abs(point.X - selectionDip.Left);
+            double distRight = Math.Abs(point.X - selectionDip.Right);
+            double distTop = Math.Abs(point.Y - selectionDip.Top);
+            double distBottom = Math.Abs(point.Y - selectionDip.Bottom);
+
+            bool nearLeft = distLeft <= margin;
+            bool nearRight = distRight <= margin;
+            bool nearTop = distTop <= margin;
+            bool nearBottom = distBottom <= margin;
+
+            // 选区较窄或较矮时，优先命中距离更近的一侧边界
+            if (nearLeft && nearRight)
+            {
+                if (distLeft <= distRight) nearRight = false;
+                else nearLeft = false;
+            }
+            if (nearTop && nearBottom)
+            {
+                if (distTop <= distBottom) nearBottom = false;
+                else nearTop = false;
+            }
+
+            if (nearLeft && nearTop) return SelectionHitRegion.TopLeft;
+            if (nearRight && nearTop) return SelectionHitRegion.TopRight;
+            if (nearLeft && nearBottom) return SelectionHitRegion.BottomLeft;
+            if (nearRight && nearBottom) return SelectionHitRegion.BottomRight;
+            if (nearLeft) return SelectionHitRegion.Left;
+            if (nearRight) return SelectionHitRegion.Right;
+            if (nearTop) return SelectionHitRegion.Top;
+            if (nearBottom) return SelectionHitRegion.Bottom;
+
+            return SelectionHitRegion.Inside;
+        }
+
+        /// <summary>
+        /// 根据拖拽的边界或角点调整选区大小，限制在覆盖层边界内并保持最小尺寸
+        /// </summary>
+        internal static Rect ResizeSelectionRect(
+            Rect initialRect,
+            SelectionHitRegion handle,
+            System.Windows.Point currentPoint,
+            double boundsWidth,
+            double boundsHeight,
+            double minWidthDip = 1.0,
+            double minHeightDip = 1.0)
+        {
+            if (initialRect.IsEmpty || boundsWidth <= 0 || boundsHeight <= 0 || !IsResizeHandle(handle))
+            {
+                return initialRect;
+            }
+
+            double minW = Math.Max(1.0, Math.Min(minWidthDip, boundsWidth));
+            double minH = Math.Max(1.0, Math.Min(minHeightDip, boundsHeight));
+
+            double clampedX = Clamp(currentPoint.X, 0, boundsWidth);
+            double clampedY = Clamp(currentPoint.Y, 0, boundsHeight);
+
+            double left = initialRect.Left;
+            double top = initialRect.Top;
+            double right = initialRect.Right;
+            double bottom = initialRect.Bottom;
+
+            if (handle == SelectionHitRegion.Left || handle == SelectionHitRegion.TopLeft || handle == SelectionHitRegion.BottomLeft)
+            {
+                left = Math.Min(clampedX, right - minW);
+                left = Clamp(left, 0, Math.Max(0, right - minW));
+            }
+            else if (handle == SelectionHitRegion.Right || handle == SelectionHitRegion.TopRight || handle == SelectionHitRegion.BottomRight)
+            {
+                right = Math.Max(clampedX, left + minW);
+                right = Clamp(right, Math.Min(boundsWidth, left + minW), boundsWidth);
+            }
+
+            if (handle == SelectionHitRegion.Top || handle == SelectionHitRegion.TopLeft || handle == SelectionHitRegion.TopRight)
+            {
+                top = Math.Min(clampedY, bottom - minH);
+                top = Clamp(top, 0, Math.Max(0, bottom - minH));
+            }
+            else if (handle == SelectionHitRegion.Bottom || handle == SelectionHitRegion.BottomLeft || handle == SelectionHitRegion.BottomRight)
+            {
+                bottom = Math.Max(clampedY, top + minH);
+                bottom = Clamp(bottom, Math.Min(boundsHeight, top + minH), boundsHeight);
+            }
+
+            return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+        }
+
+        /// <summary>
+        /// 平移选区位置，保持宽高不变并限制在覆盖层边界内
+        /// </summary>
+        internal static Rect MoveSelectionRect(
+            Rect currentRect,
+            double deltaX,
+            double deltaY,
+            double boundsWidth,
+            double boundsHeight)
+        {
+            if (currentRect.IsEmpty || boundsWidth <= 0 || boundsHeight <= 0)
+            {
+                return currentRect;
+            }
+
+            double maxLeft = Math.Max(0, boundsWidth - currentRect.Width);
+            double maxTop = Math.Max(0, boundsHeight - currentRect.Height);
+
+            double newLeft = Clamp(currentRect.Left + deltaX, 0, maxLeft);
+            double newTop = Clamp(currentRect.Top + deltaY, 0, maxTop);
+
+            return new Rect(newLeft, newTop, currentRect.Width, currentRect.Height);
         }
 
         /// <summary>
