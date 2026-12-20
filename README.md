@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/8a797c85-6701-4d8b-87dc-3e03127509cd
 ## 📸 Screenshots
 
 ### 1. Main Window (AI Result Interface)
-![Main Window](assets/en/ZhuChuangKou.jpg)
+<img width="1056" height="776" alt="image" src="https://github.com/user-attachments/assets/e74ff84d-853c-4ef2-a156-ba4053ad75fa" />
 
 ### 2. Text Selection AI Toolbar
 ![Text Selection Toolbar](assets/en/HuaCiGongJuTiao.jpg)
