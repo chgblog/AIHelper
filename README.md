@@ -50,11 +50,16 @@ https://github.com/user-attachments/assets/8a797c85-6701-4d8b-87dc-3e03127509cd
   - **Intuitive Interactions & Customization**: Right-click anywhere on the toolbar to immediately dismiss it; optional "Copy" button (configurable: disabled, first position, or last position); customizable auto-hide countdown and anti-overlap positioning.
   - **Target Application Scope**: Filter by "All Applications", "Include Applications", or "Exclude Applications" with a visual process picker dialog.
 
+- **📸 Region Screenshot & Instant AI Image Actions**
+  - **Capture & Send Directly to Specified AI**: Trigger region screenshots via the global hotkey (default `Ctrl+Alt+A`) or the system tray "Region Screenshot" menu, with per-monitor overlay and high-DPI scaling support. Drag to select an area (right-click to clear, `Esc` to exit) and use the floating toolbar to copy to clipboard, save as an image, or send directly to a specified AI platform/action.
+  - **Mosaic Tool**: Toggle the leftmost "Mosaic" button on the screenshot toolbar to pixelate sensitive areas with an adjustable brush size and undo support; edits apply immediately for copying, saving, or sending to AI.
+  - **Extract Text**: Click "Extract Text" on the screenshot toolbar to send the screenshot to AI and extract all text while preserving the original layout and formatting (headings, paragraphs, lists, tables, and code blocks).
+
 - **🚀 Global Hotkeys & Action Panel**
   - Press the global hotkey (default `Ctrl+Alt+Space`) to bring up the quick action panel.
   - Press the open-main-window hotkey (default `Shift+Space`) to toggle the main window (press to activate/bring to front, press again to hide with cycle toggle support).
   - Select or copy text, then press a hotkey (e.g., `Ctrl+Alt+T`) to send it directly to AI for processing.
-  - **🛡️ Real-Time Hotkey Conflict Detection**: Real-time validation when setting hotkeys against panel hotkey, main window hotkey, action shortcuts, or system/third-party occupied hotkeys to prevent failures.
+  - **🛡️ Real-Time Hotkey Conflict Detection**: Real-time validation when setting hotkeys against panel hotkey, main window hotkey, screenshot hotkey, action shortcuts, or system/third-party occupied hotkeys to prevent failures.
   - Supports **custom action ordering** (Move Up / Move Down) and standalone dialog editing in settings.
 
 - **🌐 Multi-AI Platform Integration, Per-Platform Proxy & Action Routing**
@@ -63,6 +68,11 @@ https://github.com/user-attachments/assets/8a797c85-6701-4d8b-87dc-3e03127509cd
   - **🌐 Per-Platform Independent Proxy**: Each platform can independently toggle whether to route through the configured network proxy or connect directly.
   - **🎯 Visual DOM Element Picker**: Customize CSS selectors for "New Chat", "Input Box", and "Submit Button". Built-in WebView2 element picker allows clicking elements directly on live webpages to inspect and retrieve CSS selectors effortlessly.
   - **🔄 Automatic New Chat**: Supports configuring a "New Chat" selector to automatically click and initiate a fresh conversation before sending prompts.
+
+- **📑 Multi-Tab AI Switching & Configurable Tab Auto-Release**
+  - **Instant Multi-Tab Switching**: Switch seamlessly across multiple AI platforms using tabs in the main window without immediately releasing other AI tabs, preserving active sessions and page states. Supports manually closing individual tabs and one-click reload after release.
+  - **Configurable Auto-Release Policy**: Configure independent idle timeouts in "Settings → General → AI Tab Auto-Close Settings" for **Inactive AI tabs** (default 30 min) and **All AI tabs** (default 60 min), with options to **Close after** a specified duration, **Close immediately**, or **Never close**.
+  - **Task-Aware Protection**: Automatically detects running tasks and active AI reply generation so in-progress conversations or batch jobs are never interrupted or released prematurely.
 
 - **⚡ Intelligent DOM Script Injection & Auto-Submit Control**
   - Built-in `injector.js` script that automatically identifies and locates text input fields on major AI platforms.
@@ -107,7 +117,7 @@ https://github.com/user-attachments/assets/8a797c85-6701-4d8b-87dc-3e03127509cd
 
 - **💻 Modern & Lightweight UI with System Tray**
   - Built with WPF and Microsoft WebView2 for a smooth web browsing and interaction experience.
-  - System tray context menu provides quick controls ("Open Settings", "Enable/Disable Selection Helper").
+  - System tray context menu provides quick controls ("Region Screenshot", "Open Settings", "Enable/Disable Selection Helper").
   - Local configuration storage (`%APPDATA%\AIHelper\settings.json`) to protect privacy and avoid repeated logins.
 
 ---
@@ -118,6 +128,7 @@ https://github.com/user-attachments/assets/8a797c85-6701-4d8b-87dc-3e03127509cd
 | :--- | :--- | :--- |
 | `Shift + Space` | Show/Hide Main Window | Cycle toggles the main window visibility |
 | `Ctrl + Alt + Space` | Show/Hide Action Panel | Opens the quick action list panel |
+| `Ctrl + Alt + A` | Region Screenshot | Captures a screen region with mosaic, text extraction, and direct AI actions |
 | `Ctrl + Alt + T` | Translate | Translates selected text to Chinese |
 | `Ctrl + Alt + E` | Explain | Provides a detailed explanation of the selected text |
 | `Ctrl + Alt + S` | Summarize | Extracts a core summary from the selected text |
