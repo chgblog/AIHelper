@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/5b0386f3-706b-4be9-bb22-960bb03d147a
 ## 📸 界面展示
 
 ### 1. 主窗口（AI 结果显示界面）
-![主窗口](assets/zh/ZhuChuangKou.jpg)
+<img width="1056" height="776" alt="image" src="https://github.com/user-attachments/assets/e74ff84d-853c-4ef2-a156-ba4053ad75fa" />
 
 ### 2. 划词 AI 工具条
 ![划词工具条](assets/zh/HuaCiGongJuTiao.jpg)
